@@ -496,6 +496,9 @@ defmodule LogflareWeb.BackendsLive do
          %{"config" => submitted_config}
        )
        when is_map(config) and is_map(submitted_config) do
+    # The form replaces REDACTED with the saved value using the row's original header key.
+    # Once restored, that value looks like a freshly entered credential to update_backend/2.
+    # Cast first to determine which saved headers can be restored for the submitted URL.
     headers =
       submitted_config
       |> VictoriaMetricsAdaptor.cast_config(config)
