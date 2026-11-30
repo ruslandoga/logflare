@@ -272,6 +272,7 @@ defmodule Logflare.IngressDrainTest do
      endpoint: endpoint,
      port: 0,
      start_server: true,
+     exception_log_filter: {LogflareGrpc.ExceptionLogFilter, :emit_log?},
      adapter_opts: [ip: {127, 0, 0, 1}] ++ adapter_opts ++ GrpcShutdown.protocol_options()}
   end
 
