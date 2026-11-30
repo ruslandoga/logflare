@@ -741,10 +741,10 @@ defmodule Logflare.Backends.BufferProducerTest do
         timer_ref: nil
       }
 
-      assert {:noreply, [], _state} = BufferProducer.handle_info(:scheduled_resolve, state)
+      assert {:noreply, [], %{timer_ref: timer_ref}} =
+               BufferProducer.handle_info(:scheduled_resolve, state)
 
-      refute_receive :scheduled_resolve, 400
-      assert_receive :scheduled_resolve, 1_100
+      assert Process.cancel_timer(timer_ref) in 400..1_000
     end
 
     test "handle_info(:scheduled_resolve, _) keeps the normal interval when genuinely empty, not capped",
@@ -765,10 +765,10 @@ defmodule Logflare.Backends.BufferProducerTest do
         timer_ref: nil
       }
 
-      assert {:noreply, [], _state} = BufferProducer.handle_info(:scheduled_resolve, state)
+      assert {:noreply, [], %{timer_ref: timer_ref}} =
+               BufferProducer.handle_info(:scheduled_resolve, state)
 
-      refute_receive :scheduled_resolve, 400
-      assert_receive :scheduled_resolve, 1_100
+      assert Process.cancel_timer(timer_ref) in 400..1_000
     end
 
     test "handle_demand/2 proactively schedules a short retry when capped, instead of waiting for the pending timer",
