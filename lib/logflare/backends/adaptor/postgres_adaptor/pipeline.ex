@@ -15,6 +15,11 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptor.Pipeline do
   def start_link(adaptor_state, opts \\ []) do
     opts = Keyword.merge(Application.get_env(:logflare, __MODULE__, []), opts)
 
+    context = %{
+      adaptor_state
+      | telemetry_tags: %{backend_type: adaptor_state.backend.type}
+    }
+
     Broadway.start_link(__MODULE__,
       name: adaptor_state.pipeline_name,
       producer: [
@@ -38,7 +43,7 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptor.Pipeline do
           batch_timeout: Keyword.get(opts, :batch_timeout, 1_000)
         ]
       ],
-      context: adaptor_state
+      context: context
     )
   end
 

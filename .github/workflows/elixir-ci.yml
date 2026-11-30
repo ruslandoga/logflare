@@ -20,6 +20,7 @@ on:
       - "Dockerfile.base"
       - "Dockerfile.runner"
       - "Dockerfile.multi-step"
+      - "docker-compose.yml"
       - "docs/docs.logflare.com/docs/**"
       - "native/**"
       - "priv/**"

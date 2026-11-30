@@ -164,6 +164,11 @@ config :tesla, GoogleApi.Storage.V1.Connection,
 config :tesla, GoogleApi.PubSub.V1.Connection,
   adapter: {Tesla.Adapter.Finch, name: Logflare.FinchSpool, receive_timeout: 60_000}
 
+# oauth2 builds its own Tesla client and defaults to
+# Tesla.Adapter.Httpc, ignoring the global `config :tesla, :adapter`, so
+# point it at the same Finch pool as the rest of the app.
+config :oauth2, adapter: {Tesla.Adapter.Finch, name: Logflare.FinchDefault}
+
 config :number,
   delimit: [
     precision: 0,
@@ -174,6 +179,8 @@ config :number,
 config :logflare, Logflare.ContextCache.CacheBuster,
   replication_slot: :temporary,
   publications: ["logflare_pub"]
+
+config :logflare, Logflare.KeyValues.CacheWarmer, warm_limit: 500_000
 
 config :open_api_spex, :cache_adapter, OpenApiSpex.Plug.PersistentTermCache
 

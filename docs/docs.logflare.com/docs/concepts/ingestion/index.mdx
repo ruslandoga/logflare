@@ -27,6 +27,8 @@ Before you can ingest logs, you need to create a source:
 
 After creating a source, click the **Setup** button to retrieve your **Source ID** (UUID), and navigate to **access tokens** to generate an ingestion key - you'll need these credentials to send log events.
 
+Logflare generates the source UUID. It cannot be set when creating a source or changed afterward. Recreating a deleted source with the same name gives it a new UUID.
+
 ### Important: Configure Key Settings After Creation
 
 When you first create a source, it uses default settings that **may not be suitable for all use cases**. We strongly recommend reviewing these settings immediately:
@@ -255,7 +257,7 @@ Using the same key-value entry above, the incoming event `{ "project": "123abc" 
 { "project": "123abc", "org_id": "456def", "metadata": {"org_name": "Acme"} }
 ```
 
-If no matching key is found, the event is left unchanged. Non-string field values (numbers, booleans, etc.) are stringified before lookup.
+If no matching key is found, the event is left unchanged. Numeric and boolean field values are stringified before lookup. Objects and arrays are not looked up, and the event is left unchanged.
 
 Key-value pairs can be managed via the [Management API](https://logflare.app/swaggerui).
 

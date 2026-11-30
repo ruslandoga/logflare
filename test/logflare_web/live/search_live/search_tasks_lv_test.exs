@@ -7,14 +7,43 @@ defmodule LogflareWeb.Source.SearchTasksLVTest do
   alias Logflare.Backends.Adaptor.ClickHouseAdaptor.QueryErrorNormalizer
   alias Logflare.Backends.Adaptor.PostgresAdaptor
   alias Logflare.Backends.QueryError
+  alias Logflare.Cache.CachexOps
   alias Logflare.Google.BigQuery.SchemaUtils
   alias Logflare.NaturalLanguageLql.AnthropicClient
+  alias Logflare.Repo
   alias Logflare.Sources.Source.BigQuery.SchemaBuilder
+  alias Logflare.Utils.Tasks
   alias LogflareWeb.Source.SearchLV
 
   @default_querystring "c:count(*) c:group_by(t::minute)"
 
   setup {LogflareWeb.SearchLiveTestGuard, :setup}
+
+  test "cancelling a search task lets its cache lookup return the sandbox connection" do
+    owner = self()
+
+    search =
+      Tasks.async(fn ->
+        CachexOps.fetch(Logflare.SourceSchemas.Cache, :test_lookup, fn ->
+          Repo.checkout(fn ->
+            send(owner, {:checked_out, self()})
+
+            receive do
+              :release_checkout -> :ok
+            end
+          end)
+        end)
+      end)
+
+    assert_receive {:checked_out, loader}, 1_000
+    loader_ref = Process.monitor(loader)
+
+    Task.shutdown(search, :brutal_kill)
+    send(loader, :release_checkout)
+
+    assert_receive {:DOWN, ^loader_ref, :process, ^loader, :normal}, 1_000
+    assert %{rows: [[1]]} = Repo.query!("SELECT 1")
+  end
 
   @spec setup_mocks(map()) :: :ok
   defp setup_mocks(_ctx) do
@@ -566,6 +595,36 @@ defmodule LogflareWeb.Source.SearchTasksLVTest do
       assert html =~ "some event message"
     end
 
+    @tag source_schema:
+           TestUtils.build_bq_schema(%{
+             "metadata" => %{"method" => "GET", "response_bytes" => 42}
+           })
+    test "shows aggregate and field-specific errors before running incompatible chart queries", %{
+      conn: conn,
+      source: source
+    } do
+      {:ok, view, _html} =
+        live_with_redirect(conn, Routes.live_path(conn, SearchLV, source.id, tailing?: false))
+
+      for aggregates <- [
+            "c:sum(m.method)",
+            "c:avg(m.response_bytes) c:sum(m.method)"
+          ] do
+        render_change(view, :start_search, %{
+          "querystring" =>
+            "t:2026-11-04T04:40:00..2026-11-04T04:50:00 #{aggregates} c:group_by(t::minute)"
+        })
+
+        assert has_element?(
+                 view,
+                 ".message [role='alert']",
+                 "Chart aggregate 'sum' requires a numeric field, but path 'metadata.method' has type ':string'."
+               )
+
+        refute render(view) =~ "Backend error!"
+      end
+    end
+
     test "date picker adjusts chart display interval", %{conn: conn, source: source} do
       query = "t:2025-08-01T00:00:00..2025-08-02T00:00:00"
 
@@ -879,13 +938,22 @@ defmodule LogflareWeb.Source.SearchTasksLVTest do
     end
 
     test "shows flash error for malformed query", %{conn: conn, source: source} do
-      assert {:ok, view, _html} =
-               live_with_redirect(
-                 conn,
-                 Routes.live_path(conn, SearchLV, source, querystring: "t:20022")
-               )
+      for {query, expected_error} <- [
+            {"t:20022", "Error while parsing timestamp filter"},
+            {"t:2026-11-04T04:50:00..2026-11-04T04:40:00",
+             "Timestamp range start must be before or equal to its end"}
+          ] do
+        assert {:ok, view, _html} =
+                 live_with_redirect(
+                   conn,
+                   Routes.live_path(conn, SearchLV, source,
+                     querystring: query,
+                     tailing?: false
+                   )
+                 )
 
-      assert render(view) =~ "Error while parsing timestamp filter"
+        assert has_element?(view, ".message [role='alert']", expected_error)
+      end
     end
 
     test "shows flash error for query exceeding processed bytes limit", %{

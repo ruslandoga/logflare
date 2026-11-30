@@ -121,12 +121,12 @@ jobs:
       - name: Install Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          node-version-file: .tool-versions
           cache: npm
           cache-dependency-path: assets/package-lock.json
 
       - run: npm ci --prefix assets
-      - run: npx --prefix assets playwright install --with-deps
+      - run: npx --prefix assets playwright install --with-deps chromium
 
       - name: Prepare in-app docs
         run: |

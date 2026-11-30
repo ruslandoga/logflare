@@ -10,9 +10,9 @@ defmodule LogflareWeb.ConnCase do
   Every test runs inside a sandbox transaction. Async tests use private
   transactions and must explicitly allow background processes to access them.
 
-  `isolated: true` bypasses context caching and skips global resource cleanup.
-  Use it for tests that manage their own background processes and do not create
-  ingestion queues, rate entries, or ClickHouse connection managers.
+  `isolated: true` skips global resource cleanup. Use it for tests that isolate
+  their own caches and background processes and do not create ingestion queues,
+  rate entries, or ClickHouse connection managers.
 
   The HTTP request helpers imported from this module (`get/3`, `post/3`, and
   the other verbs) dispatch through `dispatch_and_assert_open_api_response/5`.
@@ -80,11 +80,10 @@ defmodule LogflareWeb.ConnCase do
           func.()
         end)
 
-        if unquote(Keyword.get(opts, :isolated, false)) do
-          stub(Logflare.Cache.CachexOps, :fetch, fn _cache, _key, getter -> getter.() end)
-        else
+        unless unquote(Keyword.get(opts, :isolated, false)) do
           caches = Logflare.ContextCache.Supervisor.list_caches()
           Enum.each(caches, & &1.reset())
+          Logflare.RecordUsages.Cache.reset()
 
           on_exit(fn ->
             IngestEventQueue.delete_all_mappings()

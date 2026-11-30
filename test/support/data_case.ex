@@ -15,9 +15,8 @@ defmodule Logflare.DataCase do
   use ExUnit.CaseTemplate
 
   alias Ecto.Adapters.SQL
+  alias Logflare.Backends
   alias Logflare.Backends.Adaptor.ClickHouseAdaptor
-  alias Logflare.Backends.Adaptor.ClickHouseAdaptor.EndpointUtils
-  alias Logflare.Backends.Backend
   alias Logflare.Backends.ConsolidatedSup
 
   using do
@@ -48,6 +47,7 @@ defmodule Logflare.DataCase do
 
         caches = Logflare.ContextCache.Supervisor.list_caches()
         Enum.each(caches, & &1.reset())
+        Logflare.RecordUsages.Cache.reset()
 
         on_exit(fn ->
           # Deterministic, not timer-based: IngestEventQueue's generation-store
@@ -219,36 +219,41 @@ defmodule Logflare.DataCase do
   @doc """
   Cleanup ClickHouse tables for a given `Backend`.
 
-  Drops all type-specific tables (`_logs`, `_metrics`, `_traces`).
+  Stops ingestion before dropping each type table on the shared test instance.
+  A dedicated connection bypasses per-test read routes, credentials and query mocks.
   """
-  @spec cleanup_clickhouse_tables(Backend.t()) :: :ok
-  def cleanup_clickhouse_tables(%Backend{config: config} = backend) do
-    # Stop ingestion before dropping tables to avoid writes racing with cleanup.
-    ConsolidatedSup.stop_pipeline(backend.id)
+  @spec cleanup_clickhouse_tables(Logflare.Backends.Backend.t()) :: :ok
+  def cleanup_clickhouse_tables(backend) do
+    case ConsolidatedSup.stop_pipeline(backend.id) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+    end
 
-    {scheme, hostname, port} = EndpointUtils.origin(config.url, Map.get(config, :port))
+    opts =
+      build_clickhouse_connection_opts(nil, backend, :query)
+      |> Keyword.merge(pool_size: 1, name: Backends.via_backend(backend, __MODULE__))
 
-    connection_opts = [
-      scheme: scheme,
-      hostname: hostname,
-      port: port,
-      database: config.database,
-      username: config.username,
-      password: config.password,
-      pool_size: 1
-    ]
+    driver = if Mimic.Module.copied?(Ch), do: Mimic.Module.original(Ch), else: Ch
+    {:ok, conn} = driver.start_link(opts)
 
-    {:ok, conn} = DBConnection.start_link(Ch.Connection, connection_opts)
-
-    # Normal caller exits do not stop this linked pool, so close it explicitly.
     try do
-      Enum.each([:log, :metric, :trace], fn type ->
-        table_name = ClickHouseAdaptor.clickhouse_ingest_table_name(backend, type)
+      failures =
+        [:log, :metric, :trace]
+        |> Enum.map(fn type ->
+          table = ClickHouseAdaptor.clickhouse_ingest_table_name(backend, type)
 
-        Ch.query!(conn, "DROP TABLE IF EXISTS {table:Identifier}", %{"table" => table_name},
-          timeout: to_timeout(second: 1)
-        )
-      end)
+          {table,
+           driver.query(conn, "DROP TABLE IF EXISTS #{table} SYNC", [],
+             decode: false,
+             timeout: 5_000
+           )}
+        end)
+        |> Enum.reject(&match?({_table, {:ok, _result}}, &1))
+
+      case failures do
+        [] -> :ok
+        failures -> raise "ClickHouse fixture cleanup failed: #{inspect(failures)}"
+      end
     after
       GenServer.stop(conn)
     end

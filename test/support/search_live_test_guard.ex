@@ -2,6 +2,7 @@ defmodule LogflareWeb.SearchLiveTestGuard do
   use GenServer
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias Logflare.Cache.CachexOps
   alias Logflare.Logs.LogEvents
   alias Logflare.Logs.SearchQueryExecutor
   alias Logflare.Repo
@@ -11,7 +12,7 @@ defmodule LogflareWeb.SearchLiveTestGuard do
     ConfigCat,
     GoogleApi.BigQuery.V2.Api.Jobs,
     Goth,
-    Logflare.Cache.CachexOps,
+    CachexOps,
     Logflare.Cluster.Utils,
     Tasks
   ]
@@ -24,6 +25,13 @@ defmodule LogflareWeb.SearchLiveTestGuard do
     owner = self()
     guard = ExUnit.Callbacks.start_supervised!(__MODULE__)
     task_supervisor = ExUnit.Callbacks.start_supervised!(Task.Supervisor)
+
+    Mimic.stub(CachexOps, :fetch, fn _cache, _key, getter ->
+      # Like Cachex, keep the database read alive when a search task is cancelled.
+      task_supervisor
+      |> Task.Supervisor.async_nolink(getter)
+      |> Task.await(:infinity)
+    end)
 
     Mimic.stub(SearchQueryExecutor, :start_link, fn args ->
       {:ok, executor} = Mimic.call_original(SearchQueryExecutor, :start_link, [args])

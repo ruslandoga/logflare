@@ -93,6 +93,7 @@ defmodule Logflare.Sources.Source.BigQuery.Pipeline do
             ]
           ],
           context: %{
+            telemetry_tags: %{backend_type: :bigquery},
             bigquery_project_id: args[:bigquery_project_id],
             bigquery_dataset_id: args[:bigquery_dataset_id],
             source_token: source.token,
@@ -379,13 +380,8 @@ defmodule Logflare.Sources.Source.BigQuery.Pipeline do
     {:ok, bq_timestamp} = DateTime.from_unix(body["timestamp"], :microsecond)
 
     body =
-      for {k, v} <- body, into: %{} do
-        if is_map(v) do
-          {k, EventUtils.prepare_for_ingest(v)}
-        else
-          {k, v}
-        end
-      end
+      body
+      |> EventUtils.wrap_body_fields()
       |> Map.put("timestamp", bq_timestamp)
       |> Map.put("event_message", body["event_message"])
       |> case do
@@ -654,7 +650,7 @@ defmodule Logflare.Sources.Source.BigQuery.Pipeline do
     :telemetry.execute(
       [:logflare, :ingest_event_queue, :requeue_lookup_miss],
       %{count: missing_count},
-      %{source_id: sid, backend_id: bid}
+      %{source_id: sid, backend_id: bid, backend_type: :bigquery}
     )
   end
 

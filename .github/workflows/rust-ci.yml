@@ -9,6 +9,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "native/mapper_ex/**"
+      - "native/sqlparser_ex/**"
       - ".github/workflows/rust-ci.yml"
   pull_request:
     branches: ["**"]
@@ -17,6 +18,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "native/mapper_ex/**"
+      - "native/sqlparser_ex/**"
       - ".github/workflows/rust-ci.yml"
 
 permissions:
@@ -53,5 +55,5 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-rust-unit-${{ hashFiles('Cargo.lock') }}-
             cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-rust-unit-
 
-      - name: Run mapper Rust unit tests
-        run: cargo test -p mapper_ex
+      - name: Run mapper and SQL parser Rust unit tests
+        run: cargo test -p mapper_ex -p sqlparser_ex

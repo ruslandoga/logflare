@@ -1425,7 +1425,6 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
     test "emits a single query error when the failover retry also fails" do
       {_source, backend} =
         setup_clickhouse_test(
-          cleanup?: false,
           config: %{
             read_only_urls: %{
               "api" => "http://localhost:8123",
@@ -1518,7 +1517,6 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
     test "does not fall back when the unhealthy cluster is already the default" do
       {_source, backend} =
         setup_clickhouse_test(
-          cleanup?: false,
           config: %{
             read_only_urls: %{"dashboard_logs" => "http://localhost:8123"},
             default_read_cluster: "dashboard_logs"
@@ -1571,7 +1569,6 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
     test "returns a connection error when the default cluster pool cannot start" do
       {_source, backend} =
         setup_clickhouse_test(
-          cleanup?: false,
           config: %{
             read_only_urls: %{"dashboard_logs" => "http://localhost:8123"},
             default_read_cluster: "dashboard_logs"
@@ -1601,7 +1598,6 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
     test "attributes the query error to the read cluster that was actually queried" do
       {_source, backend} =
         setup_clickhouse_test(
-          cleanup?: false,
           config: %{
             read_only_urls: %{"adhoc" => "http://adhoc-read.local:8123"},
             default_read_cluster: "adhoc"
@@ -1960,26 +1956,39 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
       assert log =~ "read grant check denied"
     end
 
-    test "fails when the ingest grant check fails" do
-      {_source, backend} = setup_clickhouse_test(cleanup?: false)
-
+    test "a failing ingest grant check query" do
       grant_check_statement = QueryTemplates.grant_check_statement()
 
-      stub(Ch, :query, fn
-        _pool, ^grant_check_statement, _params, _opts ->
-          {:error, %DBConnection.ConnectionError{message: "unreachable"}}
+      for grant_check <- [
+            fn _pool, _statement, _params, _opts ->
+              {:error, %DBConnection.ConnectionError{message: "unreachable"}}
+            end,
+            fn pool, statement, params, opts ->
+              Process.unlink(pool)
+              ref = Process.monitor(pool)
+              Process.exit(pool, :kill)
+              assert_receive {:DOWN, ^ref, :process, ^pool, :killed}
+              Mimic.call_original(Ch, :query, [pool, statement, params, opts])
+            end
+          ] do
+        {_source, backend} = setup_clickhouse_test(cleanup?: false)
 
-        pool, statement, params, opts ->
-          Mimic.call_original(Ch, :query, [pool, statement, params, opts])
-      end)
+        stub(Ch, :query, fn
+          pool, ^grant_check_statement, params, opts ->
+            grant_check.(pool, grant_check_statement, params, opts)
 
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert {:error, :grant_check_unknown_failure} =
-                   ClickHouseAdaptor.test_ingest_connection(backend)
+          pool, statement, params, opts ->
+            Mimic.call_original(Ch, :query, [pool, statement, params, opts])
         end)
 
-      assert log =~ "ingest cluster"
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, :grant_check_unknown_failure} =
+                     ClickHouseAdaptor.test_ingest_connection(backend)
+          end)
+
+        assert log =~ "ingest cluster"
+      end
     end
   end
 
@@ -3577,6 +3586,48 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
     end
   end
 
+  describe "read pool refresh during a query" do
+    setup do
+      insert(:plan, name: "Free")
+      {_source, backend} = setup_clickhouse_test(config: %{read_pool_size: 1})
+
+      start_supervised!({ClickHouseAdaptor, backend})
+      [backend: backend]
+    end
+
+    test "query waiting for a connection when the pool is refreshed", %{backend: backend} do
+      task_sup = start_supervised!(Task.Supervisor)
+      {:ok, _} = ClickHouseAdaptor.execute_ch_query(backend, "SELECT 1")
+
+      {:ok, _blocker} =
+        Task.Supervisor.start_child(task_sup, fn ->
+          ClickHouseAdaptor.execute_ch_query(backend, "SELECT sleep(0.5)")
+        end)
+
+      await_pool_queue(backend, 0, 0)
+
+      waiter =
+        Task.Supervisor.async(task_sup, fn ->
+          ClickHouseAdaptor.execute_ch_query(backend, "SELECT 2 AS result")
+        end)
+
+      await_pool_queue(backend, 0, 1)
+
+      assert :ok == ConnectionManager.refresh_pool(backend)
+      assert {:ok, {[%{"result" => 2}], _bytes}} = Task.await(waiter)
+    end
+
+    @tag capture_log: true
+    test "pool that stops on every checkout", %{backend: backend} do
+      stub(Ch, :query, fn pool, _statement, _params, opts ->
+        exit({:normal, {DBConnection.Holder, :checkout, [pool, opts]}})
+      end)
+
+      assert {:error, %QueryError{kind: :connection_error}} =
+               ClickHouseAdaptor.execute_ch_query(backend, "SELECT 1")
+    end
+  end
+
   describe "ConnectionManager process reuse" do
     setup do
       insert(:plan, name: "Free")
@@ -3896,6 +3947,15 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
         0 -> {:ok, false}
       end
     end
+  end
+
+  defp await_pool_queue(backend, ready, queued) do
+    TestUtils.retry_assert(fn ->
+      assert [%{ready_conn_count: ^ready, checkout_queue_length: ^queued}] =
+               backend
+               |> ConnectionManager.connection_pool_via()
+               |> DBConnection.get_connection_metrics()
+    end)
   end
 
   defp random_string(length) do

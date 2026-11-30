@@ -448,10 +448,10 @@ defmodule Logflare.Backends.IngestEventQueueTest do
       :sys.get_state(SpoolAck)
 
       refute_received {:acked, "queue-url", ^moved_handle}
-      assert :ets.lookup(:spool_ack, stranded_handle) == []
+      assert SpoolAck.lookup(stranded_handle) == :error
 
-      assert [{^moved_handle, 1, QueueMod, "queue-url", _registered_at}] =
-               :ets.lookup(:spool_ack, moved_handle)
+      assert {:ok, %{count: 1, queue_mod: QueueMod, queue_url: "queue-url"}} =
+               SpoolAck.lookup(moved_handle)
 
       assert IngestEventQueue.total_pending(target) == 1
     end
@@ -1017,8 +1017,8 @@ defmodule Logflare.Backends.IngestEventQueueTest do
 
       assert :ok = IngestEventQueue.add_to_table(sbp, [winner, loser])
 
-      assert [{^handle, 1, QueueMod, "queue-url", _registered_at}] =
-               :ets.lookup(:spool_ack, handle)
+      assert {:ok, %{count: 1, queue_mod: QueueMod, queue_url: "queue-url"}} =
+               SpoolAck.lookup(handle)
 
       assert IngestEventQueue.total_pending(sbp) == 1
     end
@@ -1172,7 +1172,7 @@ defmodule Logflare.Backends.IngestEventQueueTest do
       queues_key = {sid, bid}
       assert :ok = IngestEventQueue.new_generations([queues_key])
 
-      assert [{^handle, 2, _, _, _}] = :ets.lookup(:spool_ack, handle)
+      assert {:ok, %{count: 2}} = SpoolAck.lookup(handle)
 
       assert {:error, :already_exists} =
                IngestEventQueue.requeue_payload(
@@ -1181,7 +1181,7 @@ defmodule Logflare.Backends.IngestEventQueueTest do
                  fn new_pointer -> {:retried, new_pointer} end
                )
 
-      assert [{^handle, 1, _, _, _}] = :ets.lookup(:spool_ack, handle)
+      assert {:ok, %{count: 1}} = SpoolAck.lookup(handle)
     end
 
     test "replaces a same-ID pointer whose generation payload is gone", %{
@@ -1226,7 +1226,7 @@ defmodule Logflare.Backends.IngestEventQueueTest do
       # the dangling row's own unit is acked exactly once, atomically with the
       # ETS row being reclaimed -- not left outstanding, not double-acked
       assert_receive {:acked, "queue-url", ^dangling_handle}
-      assert :ets.lookup(:spool_ack, dangling_handle) == []
+      assert SpoolAck.lookup(dangling_handle) == :error
 
       assert {:ok, [^published_pointer], _tid} =
                IngestEventQueue.pop_pending_pointers(sbp, 1)
@@ -1494,6 +1494,27 @@ defmodule Logflare.Backends.IngestEventQueueTest do
 
       assert IngestEventQueue.get_table_size(loaded_queue) == 101
       assert IngestEventQueue.get_table_size(empty_queue) == 1
+    end
+  end
+
+  describe "total_size/0" do
+    test "counts events queued across every queue on the node" do
+      backend_queue = {:spool_producer, nil, :erlang.list_to_pid(~c"<0.120.1>")}
+      other_queue = {:spool_producer, nil, :erlang.list_to_pid(~c"<0.120.2>")}
+      on_exit(fn -> Enum.each([backend_queue, other_queue], &IngestEventQueue.delete_queue/1) end)
+
+      before = IngestEventQueue.total_size()
+
+      IngestEventQueue.upsert_tid(backend_queue)
+      IngestEventQueue.upsert_tid(other_queue)
+      :ok = IngestEventQueue.add_to_table(backend_queue, build_list(3, :log_event))
+      :ok = IngestEventQueue.add_to_table(other_queue, build_list(2, :log_event))
+
+      assert IngestEventQueue.total_size() == before + 5
+
+      IngestEventQueue.delete_queue(backend_queue)
+
+      assert IngestEventQueue.total_size() == before + 2
     end
   end
 
