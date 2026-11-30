@@ -30,27 +30,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  versions:
-    name: Get versions
-    runs-on: ubuntu-latest
-    outputs:
-      elixir: ${{ steps.v.outputs.elixir }}
-      erlang: ${{ steps.v.outputs.erlang }}
-      rust: ${{ steps.v.outputs.rust }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Read versions from .tool-versions
-        id: v
-        run: |
-          echo "elixir=$(grep '^elixir '  .tool-versions | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-          echo "erlang=$(grep '^erlang '  .tool-versions | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-          echo "rust=$(grep   '^rust '    .tool-versions | awk '{print $2}')" >> "$GITHUB_OUTPUT"
-
   test:
     name: Tests with Playwright
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    needs: versions
 
     services:
       postgres:
@@ -97,7 +80,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Install Elixir
+      - name: Read versions from .tool-versions
+        id: versions
+        run: |
+          awk '$1 == "erlang" || $1 == "elixir" || $1 == "rust" {print $1 "=" $2}' .tool-versions >> "$GITHUB_OUTPUT"
+
+      - name: Set up Elixir
         uses: erlef/setup-beam@v1
         with:
           version-file: .tool-versions
@@ -106,40 +94,44 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: ${{ needs.versions.outputs.rust }}
+          toolchain: ${{ steps.versions.outputs.rust }}
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-          cache: npm
-          cache-dependency-path: assets/package-lock.json
-
-      - run: npm ci --prefix assets
-      - run: npx --prefix assets playwright install --with-deps
-
-      - name: Restore Cargo cache
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo
-            target
-          key: cargo-v2-${{ runner.os }}-${{ needs.versions.outputs.rust }}-elixir-e2e-${{ hashFiles('**/Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'native/**') }}
-          restore-keys: |
-            cargo-v2-${{ runner.os }}-${{ needs.versions.outputs.rust }}-elixir-e2e-${{ hashFiles('**/Cargo.lock') }}-
-            cargo-v2-${{ runner.os }}-${{ needs.versions.outputs.rust }}-elixir-e2e-
-
-      - name: Restore Mix cache
+      - name: Cache Mix build
         uses: actions/cache@v5
         with:
           path: |
             deps
             _build
             priv/native
-          key: mix-v5-${{ runner.os }}-${{ needs.versions.outputs.erlang }}-${{ needs.versions.outputs.elixir }}-e2e-${{ hashFiles('mix.lock', '**/Cargo.lock') }}-${{ hashFiles('mix.exs', 'Cargo.toml', 'config/**', 'lib/**', 'native/**', 'priv/**', 'test/support/**') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-e2e-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-${{ hashFiles('mix.exs', 'VERSION', 'Cargo.toml', 'config/**', 'lib/**', 'native/**', 'priv/**', 'test/support/**', 'docs/docs.logflare.com/docs/**') }}
           restore-keys: |
-            mix-v5-${{ runner.os }}-${{ needs.versions.outputs.erlang }}-${{ needs.versions.outputs.elixir }}-e2e-${{ hashFiles('mix.lock', '**/Cargo.lock') }}-
-            mix-v5-${{ runner.os }}-${{ needs.versions.outputs.erlang }}-${{ needs.versions.outputs.elixir }}-e2e-
+            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-e2e-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-e2e-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-
+            mix-v5-${{ runner.os }}-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-test-${{ hashFiles('Cargo.lock', 'mix.lock') }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-e2e-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-
+
+      - name: Cache Cargo build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'native/**', '!native/**/target/**') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-elixir-${{ hashFiles('Cargo.lock') }}-
+            cargo-v2-${{ runner.os }}-${{ steps.versions.outputs.rust }}-elixir-e2e-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .tool-versions
+          cache: npm
+          cache-dependency-path: assets/package-lock.json
+
+      - run: npm ci --prefix assets
+      - run: npx --prefix assets playwright install --with-deps chromium
 
       - name: Prepare in-app docs
         run: |
@@ -147,10 +139,10 @@ jobs:
           cp -R docs/docs.logflare.com/docs priv/docs
 
       - name: Install dependencies
-        run: mix do deps.get + deps.compile
+        run: mix 'do' deps.get + deps.loadpaths
 
       - name: Build assets
         run: npm run deploy --prefix assets
 
       - name: Run Tests
-        run: mix test.e2e
+        run: mix test.e2e test/e2e/features

@@ -91,6 +91,16 @@ defmodule Logflare.BackendsTest do
 
   describe "consolidated pipeline hooks" do
     setup do
+      pipeline_defaults = Application.fetch_env!(:logflare, ClickHousePipeline)
+
+      Application.put_env(
+        :logflare,
+        ClickHousePipeline,
+        Keyword.delete(pipeline_defaults, :batch_timeout)
+      )
+
+      on_exit(fn -> Application.put_env(:logflare, ClickHousePipeline, pipeline_defaults) end)
+
       insert(:plan, name: "Free")
       user = insert(:user)
 
@@ -1295,6 +1305,7 @@ defmodule Logflare.BackendsTest do
       insert(:plan)
       user = insert(:user)
       source = insert(:source, user_id: user.id)
+      on_exit(fn -> Backends.stop_source_sup(source) end)
       {:ok, source: source, user: user}
     end
 
@@ -1998,48 +2009,77 @@ defmodule Logflare.BackendsTest do
     test "cache_estimated_buffer_lens/1 will cache all queue information", %{
       source: %{id: source_id} = source
     } do
-      assert {:ok,
-              %{
-                len: 0,
-                queues: [_, _]
-              }} = Backends.cache_local_buffer_lens(source_id)
+      [producer] =
+        for {^source_id, nil, pid} <- IngestEventQueue.list_queues({source_id, nil}),
+            is_pid(pid),
+            do: pid
 
-      events = for _n <- 1..5, do: build(:log_event, source: source, some: "event")
-      assert {:ok, 5} = Backends.ingest_logs(events, source)
+      :ok = :sys.suspend(producer)
 
-      assert {:ok,
-              %{
-                len: 5,
-                queues: [_, _]
-              }} = Backends.cache_local_buffer_lens(source_id)
+      try do
+        assert {:ok,
+                %{
+                  len: 0,
+                  queues: [_, _]
+                }} = Backends.cache_local_buffer_lens(source_id)
+
+        events = for _n <- 1..5, do: build(:log_event, source: source, some: "event")
+        assert {:ok, 5} = Backends.ingest_logs(events, source)
+
+        assert {:ok,
+                %{
+                  len: 5,
+                  queues: [_, _]
+                }} = Backends.cache_local_buffer_lens(source_id)
+      after
+        :sys.resume(producer)
+      end
     end
 
     test "emits telemetry events for backend ingestion", %{source: source} do
       user = source.user_id |> then(&Repo.get(User, &1))
-      backend = insert(:backend, user: user, type: :postgres)
-      source = Sources.preload_backends(source)
-      {:ok, source} = Backends.update_source_backends(source, [backend])
 
-      TestUtils.attach_forwarder([:logflare, :backends, :ingest, :dispatch])
+      config =
+        Repo.config()
+        |> Keyword.take([:username, :password, :hostname, :port, :database])
+        |> Map.new()
 
-      log_count = 119
+      backend = insert(:backend, user: user, type: :postgres, config: config, sources: [source])
+      Backends.clear_list_backends_cache(source.id)
 
-      events = for _n <- 1..log_count, do: build(:log_event, source: source)
-      assert {:ok, ^log_count} = Backends.ingest_logs(events, source)
+      table_key = {source.id, backend.id, nil}
+      {:ok, _tid} = IngestEventQueue.upsert_tid(table_key)
 
-      # for specific backend
-      assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
-                      %{count: ^log_count}, %{backend_type: :postgres}}
+      try do
+        TestUtils.attach_forwarder([:logflare, :backends, :ingest, :dispatch])
 
-      # for system default
-      assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
-                      %{count: ^log_count}, %{backend_type: :bigquery}}
+        log_count = 119
 
-      # for direct dispatch, including the path used by backend-routing rules
-      assert {:ok, ^log_count} = Backends.ingest_logs(events, source, backend)
+        events = for _n <- 1..log_count, do: build(:log_event, source: source)
+        assert {:ok, ^log_count} = Backends.ingest_logs(events, source)
 
-      assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
-                      %{count: ^log_count}, %{backend_type: :postgres}}
+        assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
+                        %{count: ^log_count}, %{backend_type: :postgres}}
+
+        assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
+                        %{count: ^log_count}, %{backend_type: :bigquery}}
+
+        assert IngestEventQueue.get_table_size(table_key) == log_count
+
+        assert {:ok, queued_events} =
+                 IngestEventQueue.fetch_events({source.id, backend.id}, log_count)
+
+        assert MapSet.new(queued_events, & &1.id) == MapSet.new(events, & &1.id)
+
+        assert {:ok, 1} =
+                 Backends.ingest_logs([build(:log_event, source: source)], source, backend)
+
+        assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch], %{count: 1},
+                        %{backend_type: :postgres}}
+      after
+        IngestEventQueue.delete_queue(table_key)
+        IngestEventQueue.prune_generations({source.id, backend.id})
+      end
     end
 
     test "emits count telemetry for direct consolidated backend ingestion", %{source: source} do
@@ -2051,18 +2091,25 @@ defmodule Logflare.BackendsTest do
         |> Map.merge(%{consolidated_ingest?: true, config: %{max_event_age_hours: 0}})
 
       queue_key = {:consolidated, backend.id}
-      IngestEventQueue.upsert_tid({:consolidated, backend.id, nil})
-      TestUtils.attach_forwarder([:logflare, :backends, :ingest, :dispatch])
+      table_key = {:consolidated, backend.id, nil}
+      {:ok, _tid} = IngestEventQueue.upsert_tid(table_key)
 
-      log_count = 3
-      events = for _n <- 1..log_count, do: build(:log_event, source: source)
+      try do
+        TestUtils.attach_forwarder([:logflare, :backends, :ingest, :dispatch])
 
-      assert {:ok, ^log_count} = Backends.ingest_logs(events, source, backend)
-      assert {:ok, queued_events} = IngestEventQueue.fetch_events(queue_key, log_count + 1)
-      assert Enum.sort(Enum.map(queued_events, & &1.id)) == Enum.sort(Enum.map(events, & &1.id))
+        log_count = 3
+        events = for _n <- 1..log_count, do: build(:log_event, source: source)
 
-      assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
-                      %{count: ^log_count}, %{backend_type: :clickhouse}}
+        assert {:ok, ^log_count} = Backends.ingest_logs(events, source, backend)
+        assert {:ok, queued_events} = IngestEventQueue.fetch_events(queue_key, log_count + 1)
+        assert Enum.sort(Enum.map(queued_events, & &1.id)) == Enum.sort(Enum.map(events, & &1.id))
+
+        assert_receive {:telemetry_event, [:logflare, :backends, :ingest, :dispatch],
+                        %{count: ^log_count}, %{backend_type: :clickhouse}}
+      after
+        IngestEventQueue.delete_queue(table_key)
+        IngestEventQueue.prune_generations(queue_key)
+      end
     end
   end
 

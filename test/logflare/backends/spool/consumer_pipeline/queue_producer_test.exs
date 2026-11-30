@@ -134,6 +134,19 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
             }} = SpoolAck.lookup(handle)
   end
 
+  defp assert_spool_ack_pending(producer, handle, segment_count \\ 1) do
+    event = [:logflare, :backends, :spool, :consumer, :poll]
+    TestUtils.attach_forwarder(event)
+
+    # An active poll checks the exhausted buffer after its last segment was emitted.
+    send(producer, :poll)
+    assert_receive {:telemetry_event, ^event, _measurements, %{idle: false}}, 1_000
+    assert :ok = SpoolAck.flush(1_000)
+
+    refute_received {:acked, ^handle}
+    assert_spool_ack_registered(handle, segment_count)
+  end
+
   # contents: %{file_key => body} | %{file_key => :raise} | %{file_key => {:error, reason}}
   # `:raise` simulates a crashing download (e.g. an uncaught exception during
   # a prefetch) — safe_fetch_next's rescue always loses the queue handle for
@@ -233,8 +246,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       # SpoolAck owns that now, once real processing completes (see its own
       # test suite). This producer's only remaining job is registering the
       # handle so SpoolAck knows how to ack it later.
-      refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1")
+      assert_spool_ack_pending(pid, "h1")
 
       assert_receive {:telemetry_event, [:logflare, :backends, :spool, :queue, :receive],
                       %{count: 1}, %{result: :ok}}
@@ -259,8 +271,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
         |> Enum.take(1)
 
       assert emitted_ids(events) == ["e1", "e2"]
-      refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1")
+      assert_spool_ack_pending(pid, "h1")
     end
 
     test "emits one Broadway item per segment" do
@@ -284,8 +295,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
         |> Enum.take(2)
 
       assert emitted_ids(events) == ["e1", "e2", "e3"]
-      refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1", 2)
+      assert_spool_ack_pending(pid, "h1", 2)
     end
 
     test "streams every segment from a file with multiple raw segments compressed once as a whole (group commit)" do
@@ -307,8 +317,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
         |> Enum.take(3)
 
       assert emitted_ids(events) == ["e1", "e2", "e3", "e4", "e5", "e6"]
-      refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1", 3)
+      assert_spool_ack_pending(pid, "h1", 3)
     end
 
     test "streams every segment from a file with multiple uncompressed segments (group commit)" do
@@ -332,8 +341,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
         |> Enum.take(2)
 
       assert emitted_ids(events) == ["e1", "e2", "e3"]
-      refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1", 2)
+      assert_spool_ack_pending(pid, "h1", 2)
     end
   end
 
