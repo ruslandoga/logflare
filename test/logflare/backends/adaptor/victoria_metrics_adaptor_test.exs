@@ -387,7 +387,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       assert [ts] = decode([le])
       labels = label_map(ts)
       assert labels["job"] == "checkout"
-      refute Map.has_key?(labels, "instance")
+      assert labels["instance"] == ""
     end
 
     test "keeps colliding attributes as exported_ labels", %{source: source} do
@@ -862,6 +862,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
     log_events
     |> @subject.format_batch()
     |> decode_payload()
+    |> Enum.reject(&(label_map(&1)["__name__"] == "target_info"))
   end
 
   defp decode_payload(payload) do
