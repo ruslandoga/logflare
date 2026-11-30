@@ -69,9 +69,10 @@ jobs:
       - name: Start Telegraf
         run: docker compose up -d telegraf
 
-      - name: Read Rust version
-        id: rust
-        run: echo "version=$(awk '$1 == "rust" {print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
+      - name: Read versions from .tool-versions
+        id: versions
+        run: |
+          awk '$1 == "erlang" || $1 == "elixir" || $1 == "rust" {print $1 "=" $2}' .tool-versions >> "$GITHUB_OUTPUT"
 
       - name: Set up Elixir
         uses: erlef/setup-beam@v1
@@ -82,7 +83,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: ${{ steps.rust.outputs.version }}
+          toolchain: ${{ steps.versions.outputs.rust }}
 
       - name: Cache Mix build
         uses: actions/cache@v5
@@ -91,10 +92,12 @@ jobs:
             deps
             _build
             priv/native
-          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-${{ hashFiles('mix.exs', 'VERSION', 'Cargo.toml', 'config/**', 'lib/**', 'native/**', 'priv/**', 'test/support/**', 'docs/docs.logflare.com/docs/**') }}
+          key: mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-${{ hashFiles('mix.exs', 'VERSION', 'Cargo.toml', 'config/**', 'lib/**', 'native/**', 'priv/**', 'test/support/**', 'docs/docs.logflare.com/docs/**') }}
           restore-keys: |
+            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-
             mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ hashFiles('.tool-versions') }}-${{ hashFiles('mix.lock', 'Cargo.lock') }}-
-            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ hashFiles('.tool-versions') }}-
+            mix-v5-${{ runner.os }}-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-test-${{ hashFiles('Cargo.lock', 'mix.lock') }}-
+            mix-${{ runner.os }}-${{ runner.arch }}-${{ env.MIX_ENV }}-unit-${{ steps.versions.outputs.erlang }}-${{ steps.versions.outputs.elixir }}-${{ steps.versions.outputs.rust }}-
 
       - name: Cache Cargo build
         uses: actions/cache@v5
@@ -102,10 +105,12 @@ jobs:
           path: |
             ~/.cargo
             target
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-elixir-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'native/**', '!native/**/target/**') }}
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml', 'native/**', '!native/**/target/**') }}
           restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-${{ hashFiles('Cargo.lock') }}-
             cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-elixir-${{ hashFiles('Cargo.lock') }}-
-            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.tool-versions') }}-elixir-
+            cargo-v2-${{ runner.os }}-${{ steps.versions.outputs.rust }}-elixir-test-${{ hashFiles('Cargo.lock') }}-
+            cargo-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.rust }}-elixir-
 
       - name: Prepare in-app docs
         run: |
