@@ -251,10 +251,11 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.CloudTest do
       test_pid = self()
 
       stub(StorageMod, :put, fn _b, _k, _body, _opts ->
+        owner_ref = Process.monitor(test_pid)
         send(test_pid, {:upload_started, self()})
 
         receive do
-          :finish_upload -> {:ok, %{}}
+          {:DOWN, ^owner_ref, :process, ^test_pid, _reason} -> exit(:shutdown)
         end
       end)
 
