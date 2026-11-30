@@ -198,14 +198,19 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.CloudTest do
 
       config = config(%{max_commit_attempts: 1})
       {:ok, state} = Backend.open(config, 0)
+      tag = make_ref()
 
       {time_us, {:pending, new_state}} =
-        :timer.tc(fn -> Backend.commit_async(state, batch(["one"]), 0, {0, 1}, make_ref()) end)
+        :timer.tc(fn -> Backend.commit_async(state, batch(["one"]), 0, {0, 1}, tag) end)
 
       assert time_us < 50_000
       assert map_size(new_state.inflight) == 1
       refute_receive {:put, _}, 10
-      assert_receive {:put, _body}, 200
+      assert_receive {:put, body}, 200
+      assert {:ok, ["one"]} = decode_segments(body)
+      assert_receive {:backend, {^tag, :ok}}, 200
+      assert {[{^tag, :ok}], new_state} = Backend.handle_message({tag, :ok}, new_state)
+      assert new_state.inflight == %{}
     end
 
     test "resolves the tag with :ok and reports upload health recovery once the upload settles" do
@@ -246,10 +251,11 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.CloudTest do
       test_pid = self()
 
       stub(StorageMod, :put, fn _b, _k, _body, _opts ->
+        owner_ref = Process.monitor(test_pid)
         send(test_pid, {:upload_started, self()})
 
         receive do
-          :finish_upload -> {:ok, %{}}
+          {:DOWN, ^owner_ref, :process, ^test_pid, _reason} -> exit(:shutdown)
         end
       end)
 
