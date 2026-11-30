@@ -181,6 +181,7 @@ defmodule Logflare.Backends.Spool.ObjectDeleterTest do
       assert_receive {:deleted, "fine"}, 2_000
     end
 
+    @tag capture_log: true
     test "reports failed and crashing deletes as errors without dying" do
       TestUtils.attach_forwarder([:logflare, :backends, :spool, :storage, :delete])
       worker = Process.whereis(ObjectDeleter)
@@ -199,6 +200,7 @@ defmodule Logflare.Backends.Spool.ObjectDeleterTest do
                        2_000
       end
 
+      assert ObjectDeleter.flush(2_000) == :ok
       assert Process.whereis(ObjectDeleter) == worker
     end
   end

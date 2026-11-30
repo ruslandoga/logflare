@@ -3568,6 +3568,7 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptorTest do
       assert {:ok, {[%{"result" => 2}], _bytes}} = Task.await(waiter)
     end
 
+    @tag capture_log: true
     test "pool that stops on every checkout", %{backend: backend} do
       stub(Ch, :query, fn pool, _statement, _params, opts ->
         exit({:normal, {DBConnection.Holder, :checkout, [pool, opts]}})
