@@ -11,7 +11,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.QueryTest do
 
   setup :verify_on_exit!
 
-  test "sends raw PromQL to the explicit read endpoint with basic auth only" do
+  test "sends raw PromQL with query headers and keeps protocol headers" do
     query = ~S'sum(rate(requests_total{route="/a+b",env=~"prod|staging"}[5m]))'
     result = success("vector", [])
 
@@ -25,12 +25,13 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.QueryTest do
                "timeout" => "10s"
              }
 
-      assert Map.new(env.headers)["authorization"] ==
-               "Basic " <> Base.encode64("user:secret")
+      assert Map.new(env.headers) == %{
+               "authorization" => "Bearer read-token",
+               "x-tenant" => "read",
+               "accept" => "application/json",
+               "content-type" => "application/x-www-form-urlencoded"
+             }
 
-      assert Map.new(env.headers)["content-type"] == "application/x-www-form-urlencoded"
-      refute Map.has_key?(Map.new(env.headers), "x-write-only")
-      refute Map.has_key?(Map.new(env.headers), "content-encoding")
       assert options[:receive_timeout] == 30_000
       assert options[:name] == Logflare.FinchDefaultHttp1
       reply(env, 200, result)
@@ -38,8 +39,12 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.QueryTest do
 
     backend =
       backend(%{
-        username: "user",
-        password: "secret",
+        query_headers: %{
+          "authorization" => "Bearer read-token",
+          "x-tenant" => "read",
+          "ACCEPT" => "text/plain",
+          "Content-Type" => "application/json"
+        },
         headers: %{"authorization" => "Bearer ignored", "x-write-only" => "ignored"}
       })
 
@@ -70,11 +75,18 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.QueryTest do
     end)
 
     assert {:ok, ^result} =
-             Query.execute(backend(%{query_url: @url <> "/"}), "up", %{
-               "start" => 10,
-               "end" => 20.5,
-               "step" => "5s"
-             })
+             Query.execute(
+               backend(%{
+                 query_url: @url <> "/",
+                 headers: %{"authorization" => "Bearer write-token"}
+               }),
+               "up",
+               %{
+                 "start" => 10,
+                 "end" => 20.5,
+                 "step" => "5s"
+               }
+             )
   end
 
   test "preserves result types, special values, warnings, and informational messages" do

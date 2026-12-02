@@ -8,7 +8,6 @@ defmodule LogflareWeb.BackendsLive do
 
   alias Logflare.Backends
   alias Logflare.Backends.Adaptor.HttpBased.Headers
-  alias Logflare.Backends.Adaptor.VictoriaMetricsAdaptor
   alias Logflare.Backends.Adaptor.WebhookAdaptor
   alias Logflare.Backends.Backend
   alias Logflare.Rules
@@ -79,8 +78,7 @@ defmodule LogflareWeb.BackendsLive do
         %{"backend" => params},
         %{assigns: %{live_action: :edit}} = socket
       ) do
-    with {:ok, params} <-
-           transform_params(params, existing_headers(socket.assigns.backend, params)) do
+    with {:ok, params} <- transform_params(params, existing_headers(socket.assigns.backend)) do
       socket =
         case Backends.update_backend(socket.assigns.backend, params) do
           {:ok, backend} ->
@@ -485,33 +483,21 @@ defmodule LogflareWeb.BackendsLive do
           Map.put(config, "headers", build_headers(header_params, existing_headers))
         end
 
-      transform_config_for_type(config, type)
+      config
+      |> assemble_query_headers()
+      |> transform_config_for_type(type)
     end)
     |> assemble_read_clusters()
   end
 
-  @spec existing_headers(Backend.t() | nil, map()) :: map()
-  defp existing_headers(
-         %Backend{type: :victoria_metrics, config: config},
-         %{"config" => submitted_config}
-       )
-       when is_map(config) and is_map(submitted_config) do
-    # The form replaces REDACTED with the saved value using the row's original header key.
-    # Once restored, that value looks like a freshly entered credential to update_backend/2.
-    # Cast first to determine which saved headers can be restored for the submitted URL.
-    headers =
-      submitted_config
-      |> VictoriaMetricsAdaptor.cast_config(config)
-      |> Ecto.Changeset.get_field(:headers)
+  @spec existing_headers(Backend.t() | nil) :: map()
+  defp existing_headers(%Backend{type: :victoria_metrics}), do: %{}
 
-    Headers.normalize_keys(headers || %{})
-  end
-
-  defp existing_headers(%Backend{config: config}, _params) when is_map(config) do
+  defp existing_headers(%Backend{config: config}) when is_map(config) do
     Headers.normalize_keys(Map.get(config, :headers) || %{})
   end
 
-  defp existing_headers(_backend, _params), do: %{}
+  defp existing_headers(_backend), do: %{}
 
   @spec header_form_keys(map()) :: [String.t()]
   defp header_form_keys(config) when is_map(config) do
@@ -528,6 +514,23 @@ defmodule LogflareWeb.BackendsLive do
         key != "",
         into: %{} do
       {key, header_value(header_params, index, existing_headers)}
+    end
+  end
+
+  defp assemble_query_headers(config) do
+    params =
+      for {"query_" <> key, value} <- config,
+          Regex.match?(@header_form_key_regex, key),
+          into: %{} do
+        {key, value}
+      end
+
+    if map_size(params) == 0 do
+      config
+    else
+      config
+      |> Map.drop(Enum.map(Map.keys(params), &("query_" <> &1)))
+      |> Map.put("query_headers", build_headers(params, %{}))
     end
   end
 

@@ -40,24 +40,6 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       refute Adaptor.cast_and_validate_config(@subject, %{"url" => "not-a-url"}).valid?
     end
 
-    test "requires both username and password when either provided" do
-      refute Adaptor.cast_and_validate_config(@subject, %{
-               "url" => "http://vm:8428/api/v1/write",
-               "username" => "user"
-             }).valid?
-
-      refute Adaptor.cast_and_validate_config(@subject, %{
-               "url" => "http://vm:8428/api/v1/write",
-               "password" => "pass"
-             }).valid?
-
-      assert Adaptor.cast_and_validate_config(@subject, %{
-               "url" => "http://vm:8428/api/v1/write",
-               "username" => "user",
-               "password" => "pass"
-             }).valid?
-    end
-
     test "accepts optional labels map" do
       assert Adaptor.cast_and_validate_config(@subject, %{
                "url" => "http://vm:8428/api/v1/write",
@@ -119,174 +101,58 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       assert changeset.errors[:query_url]
     end
 
-    test "requires password reentry for a new read origin while keeping write-only headers" do
-      for previous_query_url <- [nil, "https://reader.example.com/select/0/prometheus"] do
-        existing = %{
-          url: "https://vm.example.com/api/v1/write",
-          query_url: previous_query_url,
-          username: "user",
-          password: "pass",
-          headers: %{"authorization" => "Bearer write-token"}
-        }
-
-        params =
-          existing
-          |> @subject.redact_config()
-          |> Map.put(:query_url, "https://other-reader.example.com/select/0/prometheus")
-
-        changeset = Adaptor.cast_and_validate_config(@subject, params, existing)
-        refute changeset.valid?
-        assert changeset.errors[:password]
-        assert Ecto.Changeset.get_field(changeset, :password) == nil
-        assert Ecto.Changeset.get_field(changeset, :headers) == existing.headers
-
-        reentered =
-          Adaptor.cast_and_validate_config(@subject, Map.put(params, :password, "pass"), existing)
-
-        assert reentered.valid?
-        assert Ecto.Changeset.get_field(reentered, :password) == "pass"
-      end
-    end
-
-    test "keeps shared credentials for same-origin read paths and when disabling reads" do
-      existing = %{
-        url: "https://vm.example.com/api/v1/write",
-        username: "user",
-        password: "pass"
-      }
-
-      for old_url <- [nil, "https://vm.example.com/select/0/prometheus"],
-          new_url <- [nil, "https://vm.example.com/select/1/prometheus"] do
-        stored = Map.put(existing, :query_url, old_url)
-        params = stored |> @subject.redact_config() |> Map.put(:query_url, new_url)
-        changeset = Adaptor.cast_and_validate_config(@subject, params, stored)
-
-        assert changeset.valid?
-        assert Ecto.Changeset.get_field(changeset, :password) == "pass"
-        assert Ecto.Changeset.get_field(changeset, :query_url) == new_url
-      end
-    end
-
-    test "requires credential reentry when both write and read origins change" do
-      existing = %{
-        url: "https://vm.example.com/api/v1/write",
-        query_url: "https://reader.example.com/select/0/prometheus",
-        username: "user",
-        password: "pass",
-        headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"}
-      }
-
-      params =
-        existing
-        |> @subject.redact_config()
-        |> Map.merge(%{
-          url: "https://new-vm.example.com/api/v1/write",
-          query_url: "https://new-reader.example.com/select/0/prometheus"
-        })
-
-      changeset = Adaptor.cast_and_validate_config(@subject, params, existing)
-      refute changeset.valid?
-      assert changeset.errors[:password]
-      assert Ecto.Changeset.get_field(changeset, :password) == nil
-      assert Ecto.Changeset.get_field(changeset, :headers) == %{"x-tenant" => "acme"}
-
-      reentered =
-        params
-        |> Map.merge(%{password: existing.password, headers: existing.headers})
-        |> then(&Adaptor.cast_and_validate_config(@subject, &1, existing))
-
-      assert reentered.valid?
-      assert Ecto.Changeset.get_field(reentered, :password) == existing.password
-      assert Ecto.Changeset.get_field(reentered, :headers) == existing.headers
-      assert Ecto.Changeset.get_field(reentered, :url) == params.url
-      assert Ecto.Changeset.get_field(reentered, :query_url) == params.query_url
-    end
-
-    test "treats query URL scheme and port changes as a new destination" do
-      existing = %{
-        url: "https://vm.example.com/api/v1/write",
-        query_url: "https://reader.example.com/select/0/prometheus",
-        username: "user",
-        password: "pass"
-      }
-
-      for query_url <- ["http://reader.example.com", "https://reader.example.com:8443"] do
-        changeset = Adaptor.cast_and_validate_config(@subject, %{query_url: query_url}, existing)
-        refute changeset.valid?
-        assert changeset.errors[:password]
-      end
-    end
-
-    test "keeps stored credentials submitted back in redacted form" do
+    test "rejects display masks submitted as credential values" do
       existing = %{
         url: "https://user:secret@vm.example.com/api/v1/write",
-        username: "user",
-        password: "pass",
-        headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"}
+        headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"},
+        query_url: "https://reader.example.com",
+        query_headers: %{"authorization" => "Bearer read-token"}
       }
 
-      params =
-        existing
-        |> @subject.redact_config()
-        |> Map.put(:headers, %{"Authorization" => "REDACTED", "x-tenant" => "acme"})
+      changeset =
+        Adaptor.cast_and_validate_config(@subject, @subject.redact_config(existing), existing)
 
-      changeset = Adaptor.cast_and_validate_config(@subject, params, existing)
-
-      assert changeset.valid?
-      config = Ecto.Changeset.apply_changes(changeset)
-      assert config.url == existing.url
-      assert config.password == "pass"
-      assert config.headers == %{"authorization" => "Bearer token", "x-tenant" => "acme"}
+      refute changeset.valid?
+      assert Keyword.has_key?(changeset.errors, :url)
+      assert Keyword.has_key?(changeset.errors, :headers)
+      assert Keyword.has_key?(changeset.errors, :query_headers)
     end
 
-    test "does not carry stored credentials to a different host" do
+    test "updating either endpoint replaces only its own headers" do
       existing = %{
-        url: "https://vm.example.com/api/v1/write",
-        username: "user",
-        password: "pass",
-        headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"}
+        url: @vm_remote_write_url,
+        headers: %{"authorization" => "Bearer write-token"},
+        query_url: "https://reader.example.com",
+        query_headers: %{"authorization" => "Bearer read-token"}
       }
 
-      redacted = @subject.redact_config(existing)
+      %{valid?: true} =
+        write_update =
+        Adaptor.cast_and_validate_config(@subject, %{url: @vm_remote_write_url}, existing)
 
-      moved =
+      assert Ecto.Changeset.apply_changes(write_update) == Map.delete(existing, :headers)
+
+      query_url = "https://new-reader.example.com"
+
+      %{valid?: true} =
+        read_update =
+        Adaptor.cast_and_validate_config(@subject, %{"query_url" => query_url}, existing)
+
+      assert Ecto.Changeset.apply_changes(read_update) ==
+               %{Map.delete(existing, :query_headers) | query_url: query_url}
+
+      %{valid?: true} =
+        replacement =
         Adaptor.cast_and_validate_config(
           @subject,
-          %{redacted | url: "https://other.example.com/api/v1/write"},
+          %{query_url: query_url, query_headers: %{"Authorization" => "Bearer read-token"}},
           existing
         )
 
-      refute moved.valid?
-      assert {_msg, _opts} = moved.errors[:password]
-      config = Ecto.Changeset.apply_changes(moved)
-      assert config.password == nil
-      assert config.headers == %{"x-tenant" => "acme"}
-
-      url_only =
-        Adaptor.cast_and_validate_config(
-          @subject,
-          %{url: "https://other.example.com/api/v1/write"},
-          existing
-        )
-
-      config = Ecto.Changeset.apply_changes(url_only)
-      assert config.password == nil
-      assert config.headers == %{"x-tenant" => "acme"}
-
-      reentered =
-        Adaptor.cast_and_validate_config(
-          @subject,
-          %{existing | url: "https://other.example.com/api/v1/write"},
-          existing
-        )
-
-      assert reentered.valid?
-      config = Ecto.Changeset.apply_changes(reentered)
-      assert config.password == existing.password
-      assert config.headers == existing.headers
+      assert Ecto.Changeset.apply_changes(replacement) == %{existing | query_url: query_url}
     end
 
-    test "keeps credentials across a stored round trip through the backend API" do
+    test "an endpoint update uses only the credentials submitted with it" do
       user = insert(:user)
 
       {:ok, backend} =
@@ -295,21 +161,21 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
           type: :victoria_metrics,
           config: %{
             url: "https://vm.example.com/api/v1/write",
-            username: "user",
-            password: "pass",
             headers: %{"authorization" => "Bearer token"},
             labels: %{"env" => "prod"}
           }
         })
 
-      loaded = Backends.get_backend(backend.id)
-      assert %{password: "pass", labels: %{"env" => "prod"}} = loaded.config
+      headers = %{"authorization" => "Bearer token"}
+      url = "https://example.org/api/v1/write"
 
-      {:ok, _updated} =
-        Backends.update_backend(loaded, %{config: @subject.redact_config(loaded.config)})
+      assert {:ok, updated} = Backends.update_backend(backend, %{config: %{url: url}})
+      assert updated.config == %{url: url, labels: %{"env" => "prod"}}
 
-      assert %{password: "pass", headers: %{"authorization" => "Bearer token"}} =
-               Backends.get_backend(backend.id).config
+      assert {:ok, _updated} =
+               Backends.update_backend(updated, %{config: %{url: url, headers: headers}})
+
+      assert Backends.get_backend(backend.id).config == Map.put(updated.config, :headers, headers)
     end
   end
 
@@ -343,46 +209,53 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
   end
 
   describe "redact_config/1" do
-    test "redacts the password, credential headers and url userinfo" do
+    test "redacts credential headers and URL userinfo and omits legacy fields" do
       redacted =
         @subject.redact_config(%{
           url: "https://user:secret@vm.example.com/api/v1/write",
           username: "user",
           password: "secret",
-          headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"}
+          headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"},
+          query_url: "https://reader.example.com",
+          query_headers: %{"authorization" => "Bearer read-token", "x-tenant" => "acme-read"}
         })
 
-      assert redacted.password == "REDACTED"
-      assert redacted.username == "user"
-      assert redacted.url == "https://REDACTED@vm.example.com/api/v1/write"
-      assert redacted.headers == %{"authorization" => "REDACTED", "x-tenant" => "acme"}
+      assert redacted == %{
+               url: "https://REDACTED@vm.example.com/api/v1/write",
+               headers: %{"authorization" => "REDACTED", "x-tenant" => "acme"},
+               query_url: "https://reader.example.com",
+               query_headers: %{"authorization" => "REDACTED", "x-tenant" => "acme-read"}
+             }
     end
 
     test "leaves a config without secrets readable" do
-      assert %{url: "http://vm:8428/api/v1/write", headers: %{}} =
-               redacted = @subject.redact_config(%{url: "http://vm:8428/api/v1/write"})
-
-      refute Map.has_key?(redacted, :password)
+      assert @subject.redact_config(%{url: @vm_remote_write_url}) ==
+               %{url: @vm_remote_write_url, headers: %{}}
     end
   end
 
   describe "transform_config/1" do
     test "sends one canonical copy of each protocol header" do
+      authorization = "Basic " <> Base.encode64("user:pass")
+
       backend =
         build(:backend,
           type: :victoria_metrics,
           config: %{
             url: @vm_remote_write_url,
-            username: "user",
-            password: "pass",
-            headers: %{"Content-Type" => "text/plain", "X-Tenant" => "acme"}
+            headers: %{
+              "Authorization" => authorization,
+              "Content-Type" => "text/plain",
+              "X-Tenant" => "acme"
+            },
+            query_headers: %{"authorization" => "Bearer read-token", "x-read-only" => "reader"}
           }
         )
 
       assert %{headers: headers, gzip: false, http: "http1"} = @subject.transform_config(backend)
 
       assert headers == %{
-               "authorization" => "Basic " <> Base.encode64("user:pass"),
+               "authorization" => authorization,
                "content-encoding" => "snappy",
                "content-type" => "application/x-protobuf",
                "x-prometheus-remote-write-version" => "0.1.0",

@@ -3,13 +3,13 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.Query do
   Executes raw PromQL against a VictoriaMetrics read endpoint.
 
   Query expressions and Prometheus response data are forwarded without SQL
-  parsing or result conversion. Only stored basic authentication is used.
+  parsing or result conversion. Queries use the configured query headers.
   """
 
   alias Logflare.Backends.Adaptor.HttpBased.FinchPoolTimeoutNormalizer
+  alias Logflare.Backends.Adaptor.HttpBased.Headers
   alias Logflare.Backends.Adaptor.HttpBased.SSRFProtection
   alias Logflare.Backends.Backend
-  alias Logflare.Utils
   alias Logflare.Utils.SSRF
 
   @parameters ~w(time start end step timeout)
@@ -125,10 +125,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.Query do
       {"content-type", "application/x-www-form-urlencoded"}
     ]
 
-    case Utils.encode_basic_auth(config) do
-      nil -> headers
-      encoded -> [{"authorization", "Basic " <> encoded} | headers]
-    end
+    headers ++ Headers.drop_reserved(config[:query_headers] || %{}, ~w(accept content-type))
   end
 
   @spec decode_response(Tesla.Env.result()) :: Tesla.Env.result()

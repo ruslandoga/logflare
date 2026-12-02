@@ -44,10 +44,15 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   alias Logflare.LogEvent
   alias Logflare.Sources
   alias Logflare.Sources.Source
-  alias Logflare.Utils
 
   @reserved_labels ["__name__", "le", "source", "job", "instance"]
-  @redacted_value Headers.redacted_value()
+  @config_types %{
+    url: :string,
+    query_url: :string,
+    headers: :map,
+    query_headers: {:map, :string},
+    labels: :map
+  }
   @max_float 1.7_976_931_348_623_157e308
   # Snappy encoding of an empty WriteRequest. snappyer returns "" for empty input,
   # which strict snappy decoders reject.
@@ -106,7 +111,6 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
         "content-encoding" => "snappy",
         "x-prometheus-remote-write-version" => "0.1.0"
       })
-      |> put_basic_auth(Utils.encode_basic_auth(config))
 
     batch_config = %{labels: Map.get(config, :labels), backend_id: Map.get(backend, :id)}
 
@@ -122,35 +126,25 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   @impl Logflare.Backends.Adaptor
   @spec cast_config(map(), map()) :: Ecto.Changeset.t()
   def cast_config(params, existing_config \\ %{}) do
-    changeset =
-      {existing_config,
-       %{
-         url: :string,
-         query_url: :string,
-         headers: :map,
-         username: :string,
-         password: :string,
-         labels: :map
-       }}
-      |> Ecto.Changeset.cast(params, [:url, :query_url, :headers, :username, :password, :labels])
+    fields = Map.keys(@config_types)
+    # A submitted endpoint and its credentials are one replacement. Partial
+    # updates that omit the endpoint still use the stored configuration.
+    replaced_headers =
+      for {url, headers} <- [url: :headers, query_url: :query_headers],
+          Map.has_key?(params, url) or Map.has_key?(params, Atom.to_string(url)) do
+        headers
+      end
 
-    cond do
-      destination_changed?(changeset, existing_config) ->
-        changeset
-        |> WebhookAdaptor.unredact_credentials(Map.drop(existing_config, [:headers, "headers"]))
-        |> require_new_credentials(existing_config)
+    existing_config = existing_config |> Map.take(fields) |> Map.drop(replaced_headers)
 
-      query_destination_changed?(changeset, existing_config) ->
-        changeset
-        |> WebhookAdaptor.unredact_credentials(existing_config)
-        |> require_new_password()
-
-      true ->
-        changeset
-        |> WebhookAdaptor.unredact_credentials(existing_config)
-        |> unredact_password()
-    end
+    {existing_config, @config_types}
+    |> Ecto.Changeset.cast(params, fields)
+    |> Ecto.Changeset.update_change(:headers, &normalize_headers/1)
+    |> Ecto.Changeset.update_change(:query_headers, &normalize_headers/1)
   end
+
+  defp normalize_headers(nil), do: nil
+  defp normalize_headers(headers), do: Headers.normalize_keys(headers)
 
   @impl Logflare.Backends.Adaptor
   @spec validate_config(Ecto.Changeset.t()) :: Ecto.Changeset.t()
@@ -159,7 +153,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     |> Ecto.Changeset.validate_required([:url])
     |> Ecto.Changeset.validate_format(:url, ~r/https?\:\/\/.+/)
     |> Ecto.Changeset.validate_change(:query_url, &validate_query_url/2)
-    |> validate_user_pass()
+    |> validate_credential_input()
     |> WebhookAdaptor.validate_no_ssrf()
   end
 
@@ -167,8 +161,9 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   @spec redact_config(map()) :: map()
   def redact_config(config) do
     config
+    |> Map.take(Map.keys(@config_types))
     |> WebhookAdaptor.redact_config()
-    |> Map.replace_lazy(:password, &Headers.mask_value/1)
+    |> Map.replace_lazy(:query_headers, &Headers.redact/1)
   end
 
   @impl Logflare.Backends.Adaptor
@@ -190,86 +185,25 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     end
   end
 
-  defp put_basic_auth(headers, nil), do: headers
-  defp put_basic_auth(headers, encoded), do: Map.put(headers, "authorization", "Basic #{encoded}")
-
-  # A client echoing the redacted password back on update keeps the stored one.
-  defp unredact_password(changeset) do
-    if Ecto.Changeset.get_change(changeset, :password) == @redacted_value do
-      Ecto.Changeset.delete_change(changeset, :password)
-    else
-      changeset
-    end
-  end
-
-  # Stored credentials only ever go to the destination they were entered for. When the
-  # URL moves to another origin, the password and credential headers must be entered
-  # again rather than restored from the redacted form or kept from storage.
-  @spec require_new_credentials(Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
-  defp require_new_credentials(changeset, existing_config) do
-    headers =
-      case Map.fetch(changeset.params, "headers") do
-        {:ok, submitted} when is_map(submitted) ->
-          for {key, value} <- submitted, value != @redacted_value, into: %{} do
-            {Headers.normalize_key(key), value}
-          end
-
-        {:ok, nil} ->
-          nil
-
-        _ ->
-          stored =
-            Map.get(existing_config, :headers) || Map.get(existing_config, "headers") || %{}
-
-          for {key, value} <- stored, not Headers.sensitive?(key), into: %{} do
-            {Headers.normalize_key(key), value}
-          end
-      end
+  defp validate_credential_input(changeset) do
+    mask = Headers.redacted_value()
 
     changeset
-    |> require_new_password()
-    |> Ecto.Changeset.put_change(:headers, headers)
+    |> Ecto.Changeset.validate_change(:headers, &validate_header_input/2)
+    |> Ecto.Changeset.validate_change(:query_headers, &validate_header_input/2)
+    |> Ecto.Changeset.validate_change(:url, fn :url, url ->
+      if URI.parse(url).userinfo == mask,
+        do: [url: "re-enter the complete URL"],
+        else: []
+    end)
   end
 
-  @spec require_new_password(Ecto.Changeset.t()) :: Ecto.Changeset.t()
-  defp require_new_password(changeset) do
-    case changeset.params["password"] do
-      password when is_binary(password) and password not in ["", @redacted_value] ->
-        Ecto.Changeset.put_change(changeset, :password, password)
+  defp validate_header_input(field, headers) do
+    mask = Headers.redacted_value()
 
-      _ ->
-        Ecto.Changeset.put_change(changeset, :password, nil)
-    end
-  end
-
-  @spec query_destination_changed?(Ecto.Changeset.t(), map()) :: boolean()
-  defp query_destination_changed?(changeset, existing_config) do
-    previous_url =
-      existing_config[:query_url] || existing_config["query_url"] ||
-        existing_config[:url] || existing_config["url"]
-
-    case Ecto.Changeset.get_change(changeset, :query_url) do
-      url when is_binary(url) and is_binary(previous_url) -> origin(url) != origin(previous_url)
-      _ -> false
-    end
-  end
-
-  defp destination_changed?(changeset, existing_config) do
-    existing_url = Map.get(existing_config, :url) || Map.get(existing_config, "url")
-
-    case Ecto.Changeset.get_change(changeset, :url) do
-      url when is_binary(url) and is_binary(existing_url) -> origin(url) != origin(existing_url)
-      _ -> false
-    end
-  end
-
-  @spec origin(String.t()) ::
-          {String.t() | nil, String.t() | nil, non_neg_integer() | nil} | :invalid
-  defp origin(url) do
-    case URI.new(url) do
-      {:ok, uri} -> {uri.scheme, uri.host && String.downcase(uri.host), uri.port}
-      {:error, _reason} -> :invalid
-    end
+    if Enum.any?(Map.values(headers), &(&1 in ["", mask])),
+      do: [{field, "re-enter header values or remove their keys"}],
+      else: []
   end
 
   defp encode_write_request(series) do
@@ -560,20 +494,5 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     end
 
     :ok
-  end
-
-  defp validate_user_pass(changeset) do
-    user = Ecto.Changeset.get_field(changeset, :username)
-    pass = Ecto.Changeset.get_field(changeset, :password)
-
-    if [user, pass] != [nil, nil] and Enum.any?([user, pass], &is_nil/1) do
-      msg = "Both username and password must be provided for basic auth"
-
-      changeset
-      |> Ecto.Changeset.add_error(:username, msg)
-      |> Ecto.Changeset.add_error(:password, msg)
-    else
-      changeset
-    end
   end
 end

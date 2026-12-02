@@ -542,8 +542,12 @@ defmodule LogflareWeb.OpenApiSchemas do
           "Optional HTTP(S) read base URL, including tenant or proxy paths, without /api/v1/query. Enables raw PromQL queries."
       },
       headers: %Schema{type: :object, description: "Additional headers for metric writes only."},
-      username: %Schema{type: :string, nullable: true},
-      password: %Schema{type: :string, nullable: true},
+      query_headers: %Schema{
+        type: :object,
+        nullable: true,
+        additionalProperties: %Schema{type: :string},
+        description: "Additional headers for PromQL reads only."
+      },
       labels: %Schema{type: :object, nullable: true}
     }
 

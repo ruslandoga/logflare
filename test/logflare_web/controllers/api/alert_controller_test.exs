@@ -78,8 +78,7 @@ defmodule LogflareWeb.Api.AlertControllerTest do
           config: %{
             url: "https://vm.example.com/api/v1/write",
             query_url: "https://vm.example.com",
-            username: "alert-reader",
-            password: "promql-secret"
+            query_headers: %{"authorization" => "Bearer promql-secret"}
           }
         )
 

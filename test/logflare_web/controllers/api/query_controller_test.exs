@@ -355,6 +355,8 @@ defmodule LogflareWeb.Api.QueryControllerTest do
 
   describe "query with promql" do
     setup %{user: user} do
+      authorization = "Basic " <> Base.encode64("query-user:query:password")
+
       backend =
         insert(:backend,
           user: user,
@@ -362,8 +364,7 @@ defmodule LogflareWeb.Api.QueryControllerTest do
           config: %{
             url: "https://8.8.8.8/api/v1/write",
             query_url: "https://8.8.8.8",
-            username: "query-user",
-            password: "query:password"
+            query_headers: %{"authorization" => authorization}
           }
         )
 
@@ -371,13 +372,14 @@ defmodule LogflareWeb.Api.QueryControllerTest do
         flunk("Unexpected VictoriaMetrics request")
       end)
 
-      %{backend: backend}
+      %{backend: backend, authorization: authorization}
     end
 
-    test "forwards raw expressions and instant options with stored basic authentication", %{
+    test "forwards raw expressions and instant options with configured query authentication", %{
       conn: conn,
       user: user,
-      backend: backend
+      backend: backend,
+      authorization: authorization
     } do
       query = ~S'sum(rate(http_requests_total{path=~"/a|b",service="café"}[5m])) by (job)'
       data = %{"resultType" => "vector", "result" => []}
@@ -387,8 +389,7 @@ defmodule LogflareWeb.Api.QueryControllerTest do
         assert env.method == :post
         assert env.url == "https://8.8.8.8/api/v1/query"
 
-        assert Tesla.get_header(env, "authorization") ==
-                 "Basic " <> Base.encode64("query-user:query:password")
+        assert Tesla.get_header(env, "authorization") == authorization
 
         assert URI.decode_query(env.body) == %{
                  "query" => query,
@@ -405,8 +406,7 @@ defmodule LogflareWeb.Api.QueryControllerTest do
                time: "2026-10-08T01:02:03Z",
                timeout: "10s",
                query: "ignored",
-               username: "ignored",
-               password: "ignored"
+               query_headers: %{"authorization" => "Bearer ignored"}
              }) == expected
     end
 
