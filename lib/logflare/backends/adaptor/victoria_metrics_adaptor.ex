@@ -144,7 +144,6 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     |> Ecto.Changeset.validate_required([:url])
     |> Ecto.Changeset.validate_format(:url, ~r/https?\:\/\/.+/)
     |> Ecto.Changeset.validate_change(:query_url, &validate_query_url/2)
-    |> validate_credential_input()
     |> WebhookAdaptor.validate_no_ssrf()
   end
 
@@ -174,27 +173,6 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
       :ok -> []
       {:error, message} -> [query_url: message]
     end
-  end
-
-  defp validate_credential_input(changeset) do
-    mask = Headers.redacted_value()
-
-    changeset
-    |> Ecto.Changeset.validate_change(:headers, &validate_header_input/2)
-    |> Ecto.Changeset.validate_change(:query_headers, &validate_header_input/2)
-    |> Ecto.Changeset.validate_change(:url, fn :url, url ->
-      if URI.parse(url).userinfo == mask,
-        do: [url: "re-enter the complete URL"],
-        else: []
-    end)
-  end
-
-  defp validate_header_input(field, headers) do
-    mask = Headers.redacted_value()
-
-    if Enum.any?(Map.values(headers), &(&1 in ["", mask])),
-      do: [{field, "re-enter header values or remove their keys"}],
-      else: []
   end
 
   defp encode_write_request(series) do

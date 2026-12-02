@@ -101,23 +101,6 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       assert changeset.errors[:query_url]
     end
 
-    test "rejects display masks submitted as credential values" do
-      existing = %{
-        url: "https://user:secret@vm.example.com/api/v1/write",
-        headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"},
-        query_url: "https://reader.example.com",
-        query_headers: %{"authorization" => "Bearer read-token"}
-      }
-
-      changeset =
-        Adaptor.cast_and_validate_config(@subject, @subject.redact_config(existing), existing)
-
-      refute changeset.valid?
-      assert Keyword.has_key?(changeset.errors, :url)
-      assert Keyword.has_key?(changeset.errors, :headers)
-      assert Keyword.has_key?(changeset.errors, :query_headers)
-    end
-
     test "query URL updates preserve omitted headers and accept new query headers" do
       existing = %{
         url: @vm_remote_write_url,

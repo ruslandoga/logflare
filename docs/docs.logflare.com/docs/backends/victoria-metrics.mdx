@@ -20,7 +20,7 @@ The backend can be configured with the following options:
 
 For authentication, set `Authorization` to `Basic <base64-encoded username:password>` or `Bearer <token>` in the headers for that endpoint. Credential header values are redacted when the backend is read back.
 
-API updates keep each omitted header map, including when the corresponding URL changes. Send an empty map to clear those headers. Re-enter header values when saving the edit form. Clear a header's key to remove that header.
+API updates keep each omitted header map, including when the corresponding URL changes. Send an empty map to clear those headers. In the edit form, leave a masked value unchanged to keep it. Clear a header's key to remove that header.
 
 ### Querying
 

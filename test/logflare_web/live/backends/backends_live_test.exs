@@ -844,7 +844,7 @@ defmodule LogflareWeb.BackendsLiveTest do
       assert html =~ "some description"
     end
 
-    test "victoria_metrics header masks are placeholders and values must be re-entered", %{
+    test "victoria_metrics edit preserves separate masked write and query headers", %{
       conn: conn,
       source: source,
       user: user
@@ -856,48 +856,7 @@ defmodule LogflareWeb.BackendsLiveTest do
           type: :victoria_metrics,
           config: %{
             url: "https://example.com/api/v1/write",
-            headers: %{"authorization" => "Bearer write-token", "x-tenant" => "acme"}
-          }
-        )
-
-      {:ok, view, html} = live_with_redirect(conn, ~p"/backends/#{backend.id}/edit")
-      url = "https://example.org/api/v1/write"
-
-      refute html =~ "write-token"
-      refute has_element?(view, "input[name='backend[config][header1_stored_key]']")
-
-      assert has_element?(
-               view,
-               "input[name='backend[config][header1_value]'][placeholder='REDACTED']"
-             )
-
-      assert view
-             |> form("form", %{backend: %{config: %{url: url, header2_value: "updated"}}})
-             |> render_submit() =~ "re-enter header values"
-
-      view
-      |> form("form", %{
-        backend: %{config: %{url: url, header1_key: "", header2_value: "updated"}}
-      })
-      |> render_submit()
-
-      updated = Backends.get_backend(backend.id)
-      assert updated.config.url == url
-      assert updated.config.headers == %{"x-tenant" => "updated"}
-    end
-
-    test "victoria_metrics edit requires new values for masked query headers", %{
-      conn: conn,
-      source: source,
-      user: user
-    } do
-      backend =
-        insert(:backend,
-          sources: [source],
-          user: user,
-          type: :victoria_metrics,
-          config: %{
-            url: "https://example.com/api/v1/write",
+            headers: %{"authorization" => "Bearer write-token"},
             query_url: "https://example.com/select/0/prometheus",
             query_headers: %{"authorization" => "Bearer read-token"}
           }
@@ -906,35 +865,23 @@ defmodule LogflareWeb.BackendsLiveTest do
       {:ok, view, html} = live_with_redirect(conn, ~p"/backends/#{backend.id}/edit")
 
       refute html =~ "read-token"
+      refute html =~ "write-token"
 
-      assert view
-             |> element("input[name='backend[config][query_url]']")
-             |> render() =~ "https://example.com/select/0/prometheus"
+      assert has_element?(
+               view,
+               "input[name='backend[config][query_header1_value]'][value='REDACTED']"
+             )
 
-      html =
-        view
-        |> form("form", %{
-          backend: %{config: %{query_url: "https://example.org/select/0/prometheus"}}
-        })
-        |> render_submit()
-
-      assert html =~ "re-enter header values or remove their keys"
-      assert Backends.get_backend(backend.id).config.query_url == backend.config.query_url
+      query_url = "https://example.com/select/1/prometheus"
 
       view
-      |> form("form", %{
-        backend: %{
-          config: %{
-            query_url: "https://example.org/select/0/prometheus",
-            query_header1_value: "Bearer replacement-token"
-          }
-        }
-      })
+      |> form("form", %{backend: %{config: %{query_url: query_url}}})
       |> render_submit()
 
       updated = Backends.get_backend(backend.id)
-      assert updated.config.query_url == "https://example.org/select/0/prometheus"
-      assert updated.config.query_headers == %{"authorization" => "Bearer replacement-token"}
+      assert updated.config.query_url == query_url
+      assert updated.config.headers == %{"authorization" => "Bearer write-token"}
+      assert updated.config.query_headers == %{"authorization" => "Bearer read-token"}
     end
 
     test "webhook edit renders stored headers and preserves them on submit", %{
