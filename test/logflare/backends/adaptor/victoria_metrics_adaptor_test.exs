@@ -47,15 +47,75 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
              }).valid?
     end
 
+    test "accepts an optional query base URL and allows clearing it" do
+      existing = %{
+        url: @vm_remote_write_url,
+        query_url: "https://vmselect.example.com/select/0/prometheus"
+      }
+
+      assert Adaptor.cast_and_validate_config(@subject, existing).valid?
+
+      for query_url <- [nil, ""] do
+        changeset = Adaptor.cast_and_validate_config(@subject, %{query_url: query_url}, existing)
+        assert changeset.valid?
+        assert Ecto.Changeset.get_field(changeset, :query_url) == nil
+      end
+    end
+
+    test "rejects query base URLs with invalid transport or embedded request options" do
+      for query_url <- [
+            "not-a-url",
+            "ftp://vm.example.com",
+            "https:///api",
+            "https://vm.example.com:0",
+            "https://vm.example.com:65536",
+            "https://user:password@vm.example.com",
+            "https://vm.example.com?query=up",
+            "https://vm.example.com#fragment"
+          ] do
+        changeset =
+          Adaptor.cast_and_validate_config(@subject, %{
+            url: @vm_remote_write_url,
+            query_url: query_url
+          })
+
+        refute changeset.valid?, query_url
+        assert changeset.errors[:query_url]
+      end
+    end
+
+    test "returns a validation error when editing the query URL to a malformed port" do
+      existing = %{
+        url: "https://8.8.8.8/api/v1/write",
+        query_url: "https://8.8.8.8"
+      }
+
+      changeset =
+        Adaptor.cast_and_validate_config(
+          @subject,
+          %{query_url: "https://8.8.8.8:notaport"},
+          existing
+        )
+
+      refute changeset.valid?
+      assert changeset.errors[:query_url]
+    end
+
     test "partial updates preserve omitted fields and restore masked credentials" do
       existing = %{
         url: "https://user:secret@vm.example.com/api/v1/write",
         headers: %{"authorization" => "Bearer token"},
+        query_url: "https://reader.example.com",
+        query_headers: %{"authorization" => "Bearer read-token"},
         labels: %{"env" => "prod"}
       }
 
       labels = %{"env" => "test"}
-      params = %{@subject.redact_config(existing) | labels: labels}
+
+      params =
+        %{@subject.redact_config(existing) | labels: labels}
+        |> Jason.encode!()
+        |> Jason.decode!()
 
       changeset = Adaptor.cast_and_validate_config(@subject, params, existing)
 
@@ -63,11 +123,15 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
 
       assert Ecto.Changeset.apply_changes(changeset) == %{existing | labels: labels}
 
-      url = "https://another.example.com/api/v1/write"
-      partial = Adaptor.cast_and_validate_config(@subject, %{url: url}, existing)
+      params = %{
+        url: "https://another.example.com/api/v1/write",
+        query_url: "https://another-reader.example.com"
+      }
+
+      partial = Adaptor.cast_and_validate_config(@subject, params, existing)
 
       assert partial.valid?
-      assert Ecto.Changeset.apply_changes(partial) == %{existing | url: url}
+      assert Ecto.Changeset.apply_changes(partial) == Map.merge(existing, params)
     end
   end
 
@@ -81,6 +145,23 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       refute changeset.valid?
       assert {_msg, [validation: :ssrf]} = changeset.errors[:url]
     end
+
+    test "rejects a private read destination independently of the write URL" do
+      stub(Logflare.Utils.SSRF, :safe_resolve, fn
+        "vm.example.com" -> {:ok, {1, 2, 3, 4}}
+        "127.0.0.1" -> {:error, "private address is not allowed"}
+      end)
+
+      changeset =
+        Adaptor.cast_and_validate_config(@subject, %{
+          url: "https://vm.example.com/api/v1/write",
+          query_url: "http://127.0.0.1:8428"
+        })
+
+      refute changeset.valid?
+      assert changeset.errors[:query_url]
+      refute changeset.errors[:url]
+    end
   end
 
   describe "redact_config/1" do
@@ -90,12 +171,16 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
           url: "https://user:secret@vm.example.com/api/v1/write",
           username: "user",
           password: "secret",
-          headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"}
+          headers: %{"authorization" => "Bearer token", "x-tenant" => "acme"},
+          query_url: "https://reader.example.com",
+          query_headers: %{"authorization" => "Bearer read-token", "x-tenant" => "acme-read"}
         })
 
       assert redacted == %{
                url: "https://REDACTED@vm.example.com/api/v1/write",
-               headers: %{"authorization" => "REDACTED", "x-tenant" => "acme"}
+               headers: %{"authorization" => "REDACTED", "x-tenant" => "acme"},
+               query_url: "https://reader.example.com",
+               query_headers: %{"authorization" => "REDACTED", "x-tenant" => "acme-read"}
              }
     end
 
@@ -118,7 +203,8 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
               "Authorization" => authorization,
               "Content-Type" => "text/plain",
               "X-Tenant" => "acme"
-            }
+            },
+            query_headers: %{"authorization" => "Bearer read-token", "x-read-only" => "reader"}
           }
         )
 
