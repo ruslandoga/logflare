@@ -118,7 +118,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
       assert Keyword.has_key?(changeset.errors, :query_headers)
     end
 
-    test "updating either endpoint replaces only its own headers" do
+    test "query URL updates preserve omitted headers and accept new query headers" do
       existing = %{
         url: @vm_remote_write_url,
         headers: %{"authorization" => "Bearer write-token"},
@@ -126,56 +126,43 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptorTest do
         query_headers: %{"authorization" => "Bearer read-token"}
       }
 
-      %{valid?: true} =
-        write_update =
-        Adaptor.cast_and_validate_config(@subject, %{url: @vm_remote_write_url}, existing)
-
-      assert Ecto.Changeset.apply_changes(write_update) == Map.delete(existing, :headers)
-
       query_url = "https://new-reader.example.com"
 
-      %{valid?: true} =
-        read_update =
+      read_update =
         Adaptor.cast_and_validate_config(@subject, %{"query_url" => query_url}, existing)
 
-      assert Ecto.Changeset.apply_changes(read_update) ==
-               %{Map.delete(existing, :query_headers) | query_url: query_url}
+      assert read_update.valid?
+      assert Ecto.Changeset.apply_changes(read_update) == %{existing | query_url: query_url}
 
-      %{valid?: true} =
-        replacement =
+      replacement =
         Adaptor.cast_and_validate_config(
           @subject,
-          %{query_url: query_url, query_headers: %{"Authorization" => "Bearer read-token"}},
+          %{query_url: query_url, query_headers: %{"Authorization" => "Bearer new-token"}},
           existing
         )
 
-      assert Ecto.Changeset.apply_changes(replacement) == %{existing | query_url: query_url}
+      assert replacement.valid?
+
+      assert Ecto.Changeset.apply_changes(replacement) ==
+               %{
+                 existing
+                 | query_url: query_url,
+                   query_headers: %{"authorization" => "Bearer new-token"}
+               }
     end
 
-    test "an endpoint update uses only the credentials submitted with it" do
-      user = insert(:user)
+    test "a partial update preserves omitted configuration fields" do
+      existing = %{
+        url: "https://vm.example.com/api/v1/write",
+        headers: %{"authorization" => "Bearer token"},
+        labels: %{"env" => "prod"}
+      }
 
-      {:ok, backend} =
-        Backends.create_backend(user, %{
-          name: "vm",
-          type: :victoria_metrics,
-          config: %{
-            url: "https://vm.example.com/api/v1/write",
-            headers: %{"authorization" => "Bearer token"},
-            labels: %{"env" => "prod"}
-          }
-        })
-
-      headers = %{"authorization" => "Bearer token"}
       url = "https://example.org/api/v1/write"
+      changeset = Adaptor.cast_and_validate_config(@subject, %{url: url}, existing)
 
-      assert {:ok, updated} = Backends.update_backend(backend, %{config: %{url: url}})
-      assert updated.config == %{url: url, labels: %{"env" => "prod"}}
-
-      assert {:ok, _updated} =
-               Backends.update_backend(updated, %{config: %{url: url, headers: headers}})
-
-      assert Backends.get_backend(backend.id).config == Map.put(updated.config, :headers, headers)
+      assert changeset.valid?
+      assert Ecto.Changeset.apply_changes(changeset) == %{existing | url: url}
     end
   end
 

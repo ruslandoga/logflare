@@ -127,17 +127,8 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   @spec cast_config(map(), map()) :: Ecto.Changeset.t()
   def cast_config(params, existing_config \\ %{}) do
     fields = Map.keys(@config_types)
-    # A submitted endpoint and its credentials are one replacement. Partial
-    # updates that omit the endpoint still use the stored configuration.
-    replaced_headers =
-      for {url, headers} <- [url: :headers, query_url: :query_headers],
-          Map.has_key?(params, url) or Map.has_key?(params, Atom.to_string(url)) do
-        headers
-      end
 
-    existing_config = existing_config |> Map.take(fields) |> Map.drop(replaced_headers)
-
-    {existing_config, @config_types}
+    {Map.take(existing_config, fields), @config_types}
     |> Ecto.Changeset.cast(params, fields)
     |> Ecto.Changeset.update_change(:headers, &normalize_headers/1)
     |> Ecto.Changeset.update_change(:query_headers, &normalize_headers/1)
