@@ -132,45 +132,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
 
     {existing_config, @config_types}
     |> Ecto.Changeset.cast(params, fields)
-    |> restore_headers(:headers)
-    |> restore_headers(:query_headers)
-    |> restore_url_credentials()
-  end
-
-  defp restore_headers(changeset, field) do
-    Ecto.Changeset.update_change(changeset, field, fn
-      nil ->
-        nil
-
-      headers ->
-        saved = Headers.normalize_keys(Map.get(changeset.data, field) || %{})
-
-        headers
-        |> Headers.normalize_keys()
-        |> Map.new(fn
-          {key, @redacted_value} -> {key, Map.get(saved, key, @redacted_value)}
-          entry -> entry
-        end)
-    end)
-    |> Ecto.Changeset.validate_change(field, fn field, headers ->
-      if @redacted_value in Map.values(headers),
-        do: [{field, "re-enter masked header values or remove their keys"}],
-        else: []
-    end)
-  end
-
-  defp restore_url_credentials(changeset) do
-    with url when is_binary(url) <- Ecto.Changeset.get_change(changeset, :url),
-         %URI{userinfo: @redacted_value} <- URI.parse(url) do
-      saved_url = changeset.data[:url]
-      masked_url = WebhookAdaptor.redact_config(%{url: saved_url}).url
-
-      if url == masked_url,
-        do: Ecto.Changeset.put_change(changeset, :url, saved_url),
-        else: Ecto.Changeset.add_error(changeset, :url, "re-enter URL credentials or remove them")
-    else
-      _ -> changeset
-    end
+    |> WebhookAdaptor.unredact_credentials(existing_config, [:headers, :query_headers])
   end
 
   @impl Logflare.Backends.Adaptor
@@ -180,6 +142,11 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     |> Ecto.Changeset.validate_required([:url])
     |> Ecto.Changeset.validate_format(:url, ~r/https?\:\/\/.+/)
     |> Ecto.Changeset.validate_change(:query_url, &validate_query_url/2)
+    |> Ecto.Changeset.validate_change(:url, fn :url, url ->
+      if URI.parse(url).userinfo == @redacted_value,
+        do: [url: "re-enter URL credentials or remove them"],
+        else: []
+    end)
     |> WebhookAdaptor.validate_no_ssrf()
   end
 
