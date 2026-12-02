@@ -53,6 +53,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     query_headers: {:map, :string},
     labels: :map
   }
+  @redacted_value Headers.redacted_value()
   @max_float 1.7_976_931_348_623_157e308
   # Snappy encoding of an empty WriteRequest. snappyer returns "" for empty input,
   # which strict snappy decoders reject.
@@ -127,15 +128,90 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   @spec cast_config(map(), map()) :: Ecto.Changeset.t()
   def cast_config(params, existing_config \\ %{}) do
     fields = Map.keys(@config_types)
+    existing_config = Map.take(existing_config, fields)
 
-    {Map.take(existing_config, fields), @config_types}
+    {existing_config, @config_types}
     |> Ecto.Changeset.cast(params, fields)
-    |> Ecto.Changeset.update_change(:headers, &normalize_headers/1)
-    |> Ecto.Changeset.update_change(:query_headers, &normalize_headers/1)
+    |> resolve_endpoint_headers(:url, :headers)
+    |> resolve_endpoint_headers(:query_url, :query_headers)
+    |> restore_url_credentials()
   end
 
-  defp normalize_headers(nil), do: nil
-  defp normalize_headers(headers), do: Headers.normalize_keys(headers)
+  @doc false
+  def same_origin?(old_url, new_url), do: origin(old_url) == origin(new_url)
+
+  defp origin(url) when is_binary(url) do
+    case URI.new(url) do
+      {:ok, %URI{scheme: scheme, host: host, port: port}}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        {scheme, String.downcase(host), port}
+
+      _ ->
+        url
+    end
+  end
+
+  defp origin(url), do: url
+
+  defp resolve_endpoint_headers(changeset, url_field, headers_field) do
+    saved_url = Map.get(changeset.data, url_field)
+    url = Ecto.Changeset.get_field(changeset, url_field)
+    saved_headers = Map.get(changeset.data, headers_field) || %{}
+    same_origin? = same_origin?(saved_url, url)
+
+    # Ecto can omit a change when the submitted value matches the stored value.
+    # Use params to distinguish explicit re-entry from omitted credentials.
+    case Map.fetch(changeset.params || %{}, Atom.to_string(headers_field)) do
+      {:ok, %{}} ->
+        headers = Ecto.Changeset.get_field(changeset, headers_field) || %{}
+        saved_headers = if same_origin?, do: Headers.normalize_keys(saved_headers), else: %{}
+        resolve_submitted_headers(changeset, headers_field, headers, saved_headers)
+
+      :error when not same_origin? and map_size(saved_headers) > 0 ->
+        Ecto.Changeset.add_error(
+          changeset,
+          headers_field,
+          "re-enter or clear headers when changing the destination"
+        )
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp resolve_submitted_headers(changeset, field, headers, saved_headers) do
+    headers =
+      headers
+      |> Headers.normalize_keys()
+      |> Map.new(fn
+        {key, @redacted_value} -> {key, Map.get(saved_headers, key, @redacted_value)}
+        entry -> entry
+      end)
+
+    if @redacted_value in Map.values(headers),
+      do:
+        Ecto.Changeset.add_error(
+          changeset,
+          field,
+          "re-enter masked header values or remove their keys"
+        ),
+      else: Ecto.Changeset.put_change(changeset, field, headers)
+  end
+
+  defp restore_url_credentials(changeset) do
+    with url when is_binary(url) <- Ecto.Changeset.get_change(changeset, :url),
+         %URI{userinfo: @redacted_value} = uri <- URI.parse(url) do
+      old_url = changeset.data[:url]
+      userinfo = if same_origin?(old_url, url), do: URI.parse(old_url).userinfo
+
+      if userinfo in [nil, @redacted_value],
+        do: Ecto.Changeset.add_error(changeset, :url, "re-enter URL credentials or remove them"),
+        else:
+          Ecto.Changeset.put_change(changeset, :url, URI.to_string(%{uri | userinfo: userinfo}))
+    else
+      _ -> changeset
+    end
+  end
 
   @impl Logflare.Backends.Adaptor
   @spec validate_config(Ecto.Changeset.t()) :: Ecto.Changeset.t()
