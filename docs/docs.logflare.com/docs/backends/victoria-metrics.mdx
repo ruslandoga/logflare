@@ -20,8 +20,6 @@ The backend can be configured with the following options:
 
 For authentication, set `Authorization` to `Basic <base64-encoded username:password>` or `Bearer <token>` in the headers for that endpoint. Credential header values are redacted when the backend is read back.
 
-Keep saved headers by omitting their map or leaving masked values unchanged while the endpoint's scheme, host, and port stay the same. When changing a destination with saved headers, supply the headers for the new destination or send an empty map. In the edit form, clear a header's key to remove it. To disable querying, clear both the query URL and its headers.
-
 ### Querying
 
 Use an access token with the `private` scope and the ID of a VictoriaMetrics backend that has a `query_url`:

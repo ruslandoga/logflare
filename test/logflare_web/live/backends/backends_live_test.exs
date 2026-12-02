@@ -844,25 +844,6 @@ defmodule LogflareWeb.BackendsLiveTest do
       assert html =~ "some description"
     end
 
-    test "victoria_metrics edit does not restore masked headers for a new origin", %{
-      conn: conn,
-      user: user
-    } do
-      config = %{
-        url: "https://example.com/api/v1/write",
-        headers: %{"authorization" => "Bearer test-token"}
-      }
-
-      backend = insert(:backend, user: user, type: :victoria_metrics, config: config)
-      {:ok, view, _html} = live_with_redirect(conn, ~p"/backends/#{backend.id}/edit")
-
-      assert view
-             |> form("form", %{backend: %{config: %{url: "https://example.org/api/v1/write"}}})
-             |> render_submit() =~ "re-enter masked header values"
-
-      assert Backends.get_backend(backend.id).config == config
-    end
-
     test "victoria_metrics edit preserves separate masked write and query headers", %{
       conn: conn,
       source: source,
@@ -890,14 +871,6 @@ defmodule LogflareWeb.BackendsLiveTest do
                view,
                "input[name='backend[config][query_header1_value]'][value='REDACTED']"
              )
-
-      assert view
-             |> form("form", %{
-               backend: %{config: %{query_url: "https://example.org/select/1/prometheus"}}
-             })
-             |> render_submit() =~ "re-enter masked header values"
-
-      assert Backends.get_backend(backend.id).config.query_url == backend.config.query_url
 
       query_url = "https://example.com/select/1/prometheus"
 

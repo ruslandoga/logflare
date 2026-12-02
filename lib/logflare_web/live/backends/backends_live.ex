@@ -8,7 +8,6 @@ defmodule LogflareWeb.BackendsLive do
 
   alias Logflare.Backends
   alias Logflare.Backends.Adaptor.HttpBased.Headers
-  alias Logflare.Backends.Adaptor.VictoriaMetricsAdaptor
   alias Logflare.Backends.Adaptor.WebhookAdaptor
   alias Logflare.Backends.Backend
   alias Logflare.Rules
@@ -481,31 +480,23 @@ defmodule LogflareWeb.BackendsLive do
         if map_size(header_params) == 0 do
           config
         else
-          headers =
-            build_headers(header_params, existing_headers(backend, :headers, :url, config))
-
+          headers = build_headers(header_params, existing_headers(backend, :headers))
           Map.put(config, "headers", headers)
         end
 
       config
-      |> assemble_query_headers(existing_headers(backend, :query_headers, :query_url, config))
+      |> assemble_query_headers(existing_headers(backend, :query_headers))
       |> transform_config_for_type(type)
     end)
     |> assemble_read_clusters()
   end
 
-  @spec existing_headers(Backend.t() | nil, atom(), atom(), map()) :: map()
-  defp existing_headers(%Backend{type: type, config: config}, field, url_field, params)
-       when is_map(config) do
-    old_url = Map.get(config, url_field)
-    url = Map.get(params, Atom.to_string(url_field), old_url)
-
-    if type == :victoria_metrics and not VictoriaMetricsAdaptor.same_origin?(old_url, url),
-      do: %{},
-      else: Headers.normalize_keys(Map.get(config, field) || %{})
+  @spec existing_headers(Backend.t() | nil, :headers | :query_headers) :: map()
+  defp existing_headers(%Backend{config: config}, field) when is_map(config) do
+    Headers.normalize_keys(Map.get(config, field) || %{})
   end
 
-  defp existing_headers(_backend, _field, _url_field, _params), do: %{}
+  defp existing_headers(_backend, _field), do: %{}
 
   @spec header_form_keys(map()) :: [String.t()]
   defp header_form_keys(config) when is_map(config) do

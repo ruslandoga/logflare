@@ -537,19 +537,19 @@
           </div>
           <.header_inputs form={f_config} />
           <small class="form-text text-muted">
-            These headers are sent to the write endpoint. Set <code>Authorization</code> for Basic or Bearer auth. Re-enter or clear saved headers when changing the URL's scheme, host, or port.
+            These headers are sent to the write endpoint. Set <code>Authorization</code> for Basic or Bearer auth.
           </small>
           <div class="form-group mt-3">
             {label(f_config, :query_url, "Query Base URL")}
             {text_input(f_config, :query_url, class: "form-control")}
             <small class="form-text text-muted">
               Optional read URL for PromQL, e.g. <code>https://vmselect.example.com/select/0/prometheus</code>.
-              Include the tenant or proxy path. Clear the URL and query headers to disable querying.
+              Include the tenant or proxy path. Leave blank to disable querying.
             </small>
           </div>
           <.header_inputs form={f_config} field={:query_headers} />
           <small class="form-text text-muted">
-            These headers are sent to the read endpoint. Re-enter or clear saved headers when changing the query URL's scheme, host, or port.
+            Query headers are sent to the read endpoint. Leave a masked value unchanged to keep it. Clear a header key to remove that header.
           </small>
         <% "google_secops" -> %>
           <div class="form-group">
