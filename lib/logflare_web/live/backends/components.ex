@@ -8,16 +8,22 @@ defmodule LogflareWeb.Backends.Components do
   # TODO: Extract common components (e.g. inputs) from backend_form
 
   attr :form, :any, required: true, doc: "the backend's :config inner form"
+  attr :field, :atom, values: [:headers, :query_headers], default: :headers
 
   @doc """
   Key/value inputs for a backend's user-supplied HTTP headers.
 
   Renders one blank row beyond the stored headers so another can always be added. Stored
-  values are masked, and the hidden `header{i}_stored_key` carries the original key so
+  values are masked, and the hidden stored-key input carries the original key so
   `BackendsLive.header_value/3` can restore the real value on submit.
   """
   def header_inputs(assigns) do
-    stored = input_value(assigns.form, :headers) || %{}
+    stored = input_value(assigns.form, assigns.field) || %{}
+
+    {prefix, label} =
+      if assigns.field == :query_headers,
+        do: {"query_header", "Query header"},
+        else: {"header", "Custom header"}
 
     fields =
       stored
@@ -25,15 +31,15 @@ defmodule LogflareWeb.Backends.Components do
       |> Stream.concat(Stream.repeatedly(fn -> {"", ""} end))
       |> Enum.take(max(map_size(stored) + 1, 2))
 
-    assigns = assign(assigns, :fields, fields)
+    assigns = assign(assigns, fields: fields, field_prefix: prefix, header_label: label)
 
     ~H"""
     <div :for={{{key, value}, i} <- Enum.with_index(@fields, 1)} class="form-group">
-      {label(@form, "header#{i}_key", "Custom header #{i} - Key")}
-      {text_input(@form, "header#{i}_key", value: key, class: "form-control")}
-      {label(@form, "header#{i}_value", "Custom header #{i} - Value")}
-      {text_input(@form, "header#{i}_value", value: Headers.mask_value(value), class: "form-control")}
-      {hidden_input(@form, "header#{i}_stored_key", value: key)}
+      {label(@form, "#{@field_prefix}#{i}_key", "#{@header_label} #{i} - Key")}
+      {text_input(@form, "#{@field_prefix}#{i}_key", value: key, class: "form-control")}
+      {label(@form, "#{@field_prefix}#{i}_value", "#{@header_label} #{i} - Value")}
+      {text_input(@form, "#{@field_prefix}#{i}_value", value: Headers.mask_value(value), class: "form-control")}
+      {hidden_input(@form, "#{@field_prefix}#{i}_stored_key", value: key)}
     </div>
     """
   end

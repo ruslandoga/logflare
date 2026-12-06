@@ -37,6 +37,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   require Logger
 
   alias Logflare.Backends.Adaptor.HttpBased.Headers
+  alias Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.Query
   alias Logflare.Backends.Adaptor.VictoriaMetricsAdaptor.RemoteWrite
   alias Logflare.Backends.Adaptor.WebhookAdaptor
   alias Logflare.Backends.Backend
@@ -45,7 +46,13 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   alias Logflare.Sources.Source
 
   @reserved_labels ["__name__", "le", "source", "job", "instance"]
-  @config_types %{url: :string, headers: :map, labels: :map}
+  @config_types %{
+    url: :string,
+    query_url: :string,
+    headers: :map,
+    query_headers: {:map, :string},
+    labels: :map
+  }
   @redacted_value Headers.redacted_value()
   @max_float 1.7_976_931_348_623_157e308
   # Snappy encoding of an empty WriteRequest. snappyer returns "" for empty input,
@@ -125,7 +132,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
 
     {existing_config, @config_types}
     |> Ecto.Changeset.cast(params, fields)
-    |> WebhookAdaptor.unredact_credentials(existing_config)
+    |> WebhookAdaptor.unredact_credentials(existing_config, [:headers, :query_headers])
   end
 
   @impl Logflare.Backends.Adaptor
@@ -134,6 +141,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     changeset
     |> Ecto.Changeset.validate_required([:url])
     |> Ecto.Changeset.validate_format(:url, ~r/https?\:\/\/.+/)
+    |> Ecto.Changeset.validate_change(:query_url, &validate_query_url/2)
     |> Ecto.Changeset.validate_change(:url, fn :url, url ->
       if URI.parse(url).userinfo == @redacted_value,
         do: [url: "re-enter URL credentials or remove them"],
@@ -148,6 +156,7 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
     config
     |> Map.take(Map.keys(@config_types))
     |> WebhookAdaptor.redact_config()
+    |> Map.replace_lazy(:query_headers, &Headers.redact/1)
   end
 
   @impl Logflare.Backends.Adaptor
@@ -155,6 +164,18 @@ defmodule Logflare.Backends.Adaptor.VictoriaMetricsAdaptor do
   def test_connection(%Backend{} = backend) do
     backend = %{backend | config: transform_config(backend)}
     WebhookAdaptor.test_connection(backend, @empty_write_request)
+  end
+
+  @spec execute_promql(Backend.t(), String.t(), map()) ::
+          {:ok, map()} | {:error, {pos_integer(), map()}}
+  defdelegate execute_promql(backend, query, params), to: Query, as: :execute
+
+  @spec validate_query_url(:query_url, String.t()) :: keyword(String.t())
+  defp validate_query_url(:query_url, url) do
+    case Query.validate_url(url) do
+      :ok -> []
+      {:error, message} -> [query_url: message]
+    end
   end
 
   defp encode_write_request(series) do

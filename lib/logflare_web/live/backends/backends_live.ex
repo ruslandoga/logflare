@@ -78,7 +78,7 @@ defmodule LogflareWeb.BackendsLive do
         %{"backend" => params},
         %{assigns: %{live_action: :edit}} = socket
       ) do
-    with {:ok, params} <- transform_params(params, existing_headers(socket.assigns.backend)) do
+    with {:ok, params} <- transform_params(params, socket.assigns.backend) do
       socket =
         case Backends.update_backend(socket.assigns.backend, params) do
           {:ok, backend} ->
@@ -468,8 +468,8 @@ defmodule LogflareWeb.BackendsLive do
   defp read_cluster_component_id(%Backend{id: id}), do: "read-cluster-urls-#{id}"
   defp read_cluster_component_id(_backend), do: "read-cluster-urls-new"
 
-  @spec transform_params(map(), map()) :: {:ok, map()} | {:error, String.t()}
-  defp transform_params(params, existing_headers \\ %{}) do
+  @spec transform_params(map(), Backend.t() | nil) :: {:ok, map()} | {:error, String.t()}
+  defp transform_params(params, backend \\ nil) do
     type = params["type"]
 
     params
@@ -480,20 +480,23 @@ defmodule LogflareWeb.BackendsLive do
         if map_size(header_params) == 0 do
           config
         else
-          Map.put(config, "headers", build_headers(header_params, existing_headers))
+          headers = build_headers(header_params, existing_headers(backend, :headers))
+          Map.put(config, "headers", headers)
         end
 
-      transform_config_for_type(config, type)
+      config
+      |> assemble_query_headers(existing_headers(backend, :query_headers))
+      |> transform_config_for_type(type)
     end)
     |> assemble_read_clusters()
   end
 
-  @spec existing_headers(Backend.t() | nil) :: map()
-  defp existing_headers(%Backend{config: config}) when is_map(config) do
-    Headers.normalize_keys(Map.get(config, :headers) || %{})
+  @spec existing_headers(Backend.t() | nil, :headers | :query_headers) :: map()
+  defp existing_headers(%Backend{config: config}, field) when is_map(config) do
+    Headers.normalize_keys(Map.get(config, field) || %{})
   end
 
-  defp existing_headers(_backend), do: %{}
+  defp existing_headers(_backend, _field), do: %{}
 
   @spec header_form_keys(map()) :: [String.t()]
   defp header_form_keys(config) when is_map(config) do
@@ -510,6 +513,23 @@ defmodule LogflareWeb.BackendsLive do
         key != "",
         into: %{} do
       {key, header_value(header_params, index, existing_headers)}
+    end
+  end
+
+  defp assemble_query_headers(config, existing_headers) do
+    params =
+      for {"query_" <> key, value} <- config,
+          Regex.match?(@header_form_key_regex, key),
+          into: %{} do
+        {key, value}
+      end
+
+    if map_size(params) == 0 do
+      config
+    else
+      config
+      |> Map.drop(Enum.map(Map.keys(params), &("query_" <> &1)))
+      |> Map.put("query_headers", build_headers(params, existing_headers))
     end
   end
 

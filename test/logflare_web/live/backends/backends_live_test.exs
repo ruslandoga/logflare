@@ -604,8 +604,11 @@ defmodule LogflareWeb.BackendsLiveTest do
             type: "victoria_metrics",
             config: %{
               url: "https://example.com/api/v1/write",
+              query_url: "https://example.com/select/0/prometheus",
               header1_key: "Authorization",
-              header1_value: "Bearer token"
+              header1_value: "Bearer write-token",
+              query_header1_key: "Authorization",
+              query_header1_value: "Bearer read-token"
             }
           }
         })
@@ -616,7 +619,9 @@ defmodule LogflareWeb.BackendsLiveTest do
 
       [backend] = Backends.list_backends_by_user_access(user, type: :victoria_metrics)
       assert backend.config.url == "https://example.com/api/v1/write"
-      assert backend.config.headers == %{"authorization" => "Bearer token"}
+      assert backend.config.query_url == "https://example.com/select/0/prometheus"
+      assert backend.config.headers == %{"authorization" => "Bearer write-token"}
+      assert backend.config.query_headers == %{"authorization" => "Bearer read-token"}
     end
 
     test "can create a clickhouse backend with a read cluster URL", %{conn: conn, user: user} do
@@ -837,6 +842,46 @@ defmodule LogflareWeb.BackendsLiveTest do
       assert html =~ "example.org"
       assert html =~ "some other name"
       assert html =~ "some description"
+    end
+
+    test "victoria_metrics edit preserves separate masked write and query headers", %{
+      conn: conn,
+      source: source,
+      user: user
+    } do
+      backend =
+        insert(:backend,
+          sources: [source],
+          user: user,
+          type: :victoria_metrics,
+          config: %{
+            url: "https://example.com/api/v1/write",
+            headers: %{"authorization" => "Bearer write-token"},
+            query_url: "https://example.com/select/0/prometheus",
+            query_headers: %{"authorization" => "Bearer read-token"}
+          }
+        )
+
+      {:ok, view, html} = live_with_redirect(conn, ~p"/backends/#{backend.id}/edit")
+
+      refute html =~ "read-token"
+      refute html =~ "write-token"
+
+      assert has_element?(
+               view,
+               "input[name='backend[config][query_header1_value]'][value='REDACTED']"
+             )
+
+      query_url = "https://example.com/select/1/prometheus"
+
+      view
+      |> form("form", %{backend: %{config: %{query_url: query_url}}})
+      |> render_submit()
+
+      updated = Backends.get_backend(backend.id)
+      assert updated.config.query_url == query_url
+      assert updated.config.headers == %{"authorization" => "Bearer write-token"}
+      assert updated.config.query_headers == %{"authorization" => "Bearer read-token"}
     end
 
     test "webhook edit renders stored headers and preserves them on submit", %{

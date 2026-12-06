@@ -80,28 +80,33 @@ defmodule Logflare.Backends.Adaptor.WebhookAdaptor do
   end
 
   @doc """
-  Restores the `:url` and `:headers` credentials a client submitted back in their
-  redacted form, then canonicalizes header names to lower case.
+  Restores redacted URL credentials and header values a client echoes back,
+  then canonicalizes header names to lower case. The header fields default to
+  `[:headers]`.
 
   Shared with adaptors that wrap this one and reuse its `:url` and `:headers` config
   keys together with `redact_config/1`.
   """
   @spec unredact_credentials(Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
-  def unredact_credentials(changeset, existing_config) do
-    changeset
-    |> unredact_headers(existing_config)
+  @spec unredact_credentials(Ecto.Changeset.t(), map(), [atom()]) :: Ecto.Changeset.t()
+  def unredact_credentials(changeset, existing_config, header_fields \\ [:headers]) do
+    header_fields
+    |> Enum.reduce(changeset, fn field, changeset ->
+      changeset
+      |> unredact_headers(existing_config, field)
+      |> normalize_header_keys(field)
+    end)
     |> unredact_url(existing_config)
-    |> normalize_header_keys()
   end
 
   # Canonicalizes submitted header names to lower case so the stored config cannot
   # hold case-variant duplicates of the same header (e.g. "Content-Type" and
-  # "content-type"). Runs after unredact_headers/2 so the REDACTED-sentinel restore
+  # "content-type"). Runs after unredact_headers/3 so the REDACTED-sentinel restore
   # still matches the keys the client echoed back.
-  defp normalize_header_keys(changeset) do
-    case Ecto.Changeset.get_change(changeset, :headers) do
+  defp normalize_header_keys(changeset, field) do
+    case Ecto.Changeset.get_change(changeset, field) do
       nil -> changeset
-      headers -> Ecto.Changeset.put_change(changeset, :headers, Headers.normalize_keys(headers))
+      headers -> Ecto.Changeset.put_change(changeset, field, Headers.normalize_keys(headers))
     end
   end
 
@@ -113,10 +118,11 @@ defmodule Logflare.Backends.Adaptor.WebhookAdaptor do
   # the stored secret with the literal string "REDACTED". For each submitted header
   # still set to the sentinel we swap in the existing stored value (dropping it if
   # there is nothing to restore). Headers the user actually changed pass through.
-  defp unredact_headers(changeset, existing_config) do
-    with headers when not is_nil(headers) <- Ecto.Changeset.get_change(changeset, :headers),
+  defp unredact_headers(changeset, existing_config, field) do
+    with headers when not is_nil(headers) <- Ecto.Changeset.get_change(changeset, field),
          existing_headers <-
-           Map.get(existing_config, :headers) || Map.get(existing_config, "headers") || %{} do
+           Map.get(existing_config, field) || Map.get(existing_config, Atom.to_string(field)) ||
+             %{} do
       # Look up existing values by normalized key: header names are case-insensitive,
       # and stored config predating normalize_keys/1 may use casing that differs from
       # the (possibly already normalized) submitted key. An exact match would drop the
@@ -133,7 +139,7 @@ defmodule Logflare.Backends.Adaptor.WebhookAdaptor do
             Map.put(acc, key, value)
         end)
 
-      Ecto.Changeset.put_change(changeset, :headers, restored)
+      Ecto.Changeset.put_change(changeset, field, restored)
     else
       _ -> changeset
     end
