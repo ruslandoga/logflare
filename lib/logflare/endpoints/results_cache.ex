@@ -300,7 +300,7 @@ defmodule Logflare.Endpoints.ResultsCache do
         {:via, PartitionSupervisor, {Logflare.TaskSupervisors, self()}},
         __MODULE__,
         :do_query,
-        [state]
+        [%{state | cached_result: nil, waiting_callers: []}]
       )
 
     %{state | query_tasks: [task]}
