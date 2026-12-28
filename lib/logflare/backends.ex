@@ -796,11 +796,7 @@ defmodule Logflare.Backends do
       ContextCache.bust_keys(cache_keys)
       clear_list_backends_cache(source.id)
 
-      if source_sup_registered?(source) do
-        sync_backend_children(source, source_with_backends.backends, backends)
-      else
-        :ok
-      end
+      sync_backend_children(source, source_with_backends.backends, backends)
 
       result
     end
@@ -822,11 +818,14 @@ defmodule Logflare.Backends do
         not Enum.any?(current_backends, &(&1.id == pb.id))
       end)
 
-    for backend <- added_backends do
-      SourceSup.start_backend_child(source, backend)
-      Cluster.Utils.rpc_multicall(SourceSup, :start_backend_child, [source, backend])
+    if source_sup_registered?(source) do
+      for backend <- added_backends do
+        SourceSup.start_backend_child(source, backend)
+        Cluster.Utils.rpc_multicall(SourceSup, :start_backend_child, [source, backend])
+      end
     end
 
+    # The last link can be removed on a different node from the running worker.
     for backend <- removed_backends do
       stop_unused_backend_child(source.id, backend.id)
     end

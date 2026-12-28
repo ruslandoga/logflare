@@ -310,6 +310,23 @@ defmodule Logflare.RulesTest do
       assert Supervisor.which_children(via) |> length() < prev_length
     end
 
+    test "a final unlink reaches the cluster when this node has no source supervisor", %{
+      source: source,
+      user: user
+    } do
+      backend = insert(:backend, user: user, sources: [source])
+      source_id = source.id
+      backend_id = backend.id
+      refute Backends.source_sup_registered?(source)
+      assert {:error, :not_found} = SourceSup.stop_backend_child(source, backend_id)
+
+      expect(Logflare.Cluster.Utils, :rpc_multicall, fn
+        SourceSup, :stop_backend_child, [%{id: ^source_id}, ^backend_id] -> {[:ok], []}
+      end)
+
+      assert {:ok, _} = Backends.update_source_backends(source, [])
+    end
+
     test "a direct link and a rule share a child until the last link is removed", %{
       source: source,
       user: user
