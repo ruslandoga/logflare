@@ -203,35 +203,10 @@ defmodule LogflareWeb.Utils do
     {Float.round(size, 2), unit}
   end
 
-  @spec sql_params_to_sql(String.t(), list()) :: String.t()
-  def sql_params_to_sql(sql, []) when is_binary(sql), do: sql
-
-  def sql_params_to_sql(sql, [param | params]) when is_binary(sql) do
-    type = Map.get(param.parameterType, :type)
-    value = Map.get(param.parameterValue, :value)
-
-    replacement =
-      case type do
-        "STRING" ->
-          escaped = value |> String.replace("\\", "\\\\") |> String.replace("'", "''")
-          "'#{escaped}'"
-
-        num when num in ["INTEGER", "FLOAT"] ->
-          inspect(value)
-
-        "BOOL" ->
-          to_string(value)
-
-        _ ->
-          escaped =
-            value |> to_string() |> String.replace("\\", "\\\\") |> String.replace("'", "''")
-
-          "'#{escaped}'"
-      end
-
-    case String.split(sql, "?", parts: 2) do
-      [before, after_sql] -> before <> replacement <> sql_params_to_sql(after_sql, params)
-      [_] -> sql
+  def sql_params_to_sql(sql, params, dialect \\ :bigquery) do
+    case Logflare.Sql.SearchBindings.render(dialect, sql, params) do
+      {:ok, rendered} -> rendered
+      {:error, _} -> sql
     end
   end
 

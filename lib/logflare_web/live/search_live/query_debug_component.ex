@@ -36,7 +36,11 @@ defmodule LogflareWeb.Search.QueryDebugComponent do
       end)
       |> assign_new(:sql_query, fn
         %{search_op: search_op} when not is_nil(search_op) ->
-          Utils.sql_params_to_sql(search_op.sql_string, search_op.sql_params)
+          Utils.sql_params_to_sql(
+            search_op.sql_string,
+            search_op.sql_params,
+            search_op.backend_type
+          )
           |> Utils.replace_table_with_source_name(search_op.source)
 
         _ ->
