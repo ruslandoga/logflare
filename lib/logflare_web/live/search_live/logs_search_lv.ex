@@ -7,7 +7,6 @@ defmodule LogflareWeb.Source.SearchLV do
 
   import Logflare.Lql.Rules
   import LogflareWeb.ModalLiveHelpers
-  import LogflareWeb.SearchLV.Utils
 
   alias Logflare.Backends.QueryError
   alias Logflare.Billing
@@ -104,6 +103,7 @@ defmodule LogflareWeb.Source.SearchLV do
       # tailing states
       tailing_initial?: true,
       tailing_timer: nil,
+      chart_timer: nil,
       tailing?: tailing?,
       resume_tailing_after_modal?: false,
       # search states
@@ -204,6 +204,7 @@ defmodule LogflareWeb.Source.SearchLV do
 
     socket =
       socket
+      |> clear_tail_timers()
       |> assign(:show_modal, false)
       |> assign(:tailing?, tailing?)
       |> assign(uri: URI.parse(uri))
@@ -380,8 +381,7 @@ defmodule LogflareWeb.Source.SearchLV do
   end
 
   def handle_event("results-action-change", %{"search_timezone" => tz}, socket) do
-    maybe_cancel_tailing_timer(socket)
-    SearchQueryExecutor.cancel_query(socket.assigns.executor_pid)
+    socket = cancel_search(socket)
 
     socket =
       socket
@@ -633,8 +633,7 @@ defmodule LogflareWeb.Source.SearchLV do
     ts_qs = Map.get(params, "querystring")
     period = Map.get(params, "period")
 
-    maybe_cancel_tailing_timer(socket)
-    SearchQueryExecutor.cancel_query(socket.assigns.executor_pid)
+    socket = cancel_search(socket)
 
     {:ok, ts_rules} =
       Lql.decode(ts_qs, SourceSchemas.source_schema_flatmap_or_default(assigns.source))
@@ -975,11 +974,6 @@ defmodule LogflareWeb.Source.SearchLV do
   end
 
   defp apply_initial_event_page_result(socket, event_page, events_op) do
-    tailing_timer =
-      if socket.assigns.tailing? do
-        Process.send_after(self(), :schedule_tail_search, @tail_search_interval)
-      end
-
     socket =
       socket
       |> reset_event_pagination()
@@ -987,7 +981,7 @@ defmodule LogflareWeb.Source.SearchLV do
       |> put_search_events(event_page.rows)
       |> put_pagination_cursors(event_page, :initial)
       |> assign(:search_op_log_events, events_op)
-      |> assign(:tailing_timer, tailing_timer)
+      |> set_tail_timer(:tailing_timer, @tail_search_interval)
       |> assign(:loading, false)
       |> assign(:tailing_initial?, false)
       |> push_event("scroll-to-bottom", %{})
@@ -1001,16 +995,11 @@ defmodule LogflareWeb.Source.SearchLV do
   end
 
   defp apply_tail_event_page_result(socket, event_page) do
-    tailing_timer =
-      if socket.assigns.tailing? do
-        Process.send_after(self(), :schedule_tail_search, @tail_search_interval)
-      end
-
     socket
     |> put_search_events(event_page.rows)
     |> put_pagination_cursors(event_page, :tail)
     |> put_page_window()
-    |> assign(:tailing_timer, tailing_timer)
+    |> set_tail_timer(:tailing_timer, @tail_search_interval)
     |> assign(:loading, false)
     |> maybe_push_tail_scroll()
   end
@@ -1137,13 +1126,13 @@ defmodule LogflareWeb.Source.SearchLV do
       |> Map.from_struct()
       |> put_in([:rows], log_aggregates)
 
-    if socket.assigns.tailing? do
-      %ChartRule{period: period} =
-        socket.assigns.lql_rules
-        |> Enum.find(fn x -> Map.has_key?(x, :period) end)
-
-      Process.send_after(self(), :schedule_tail_agg, period_to_ms(period))
-    end
+    socket =
+      if socket.assigns.tailing? do
+        period = Rules.get_chart_period(socket.assigns.lql_rules)
+        set_tail_timer(socket, :chart_timer, period_to_ms(period))
+      else
+        socket
+      end
 
     socket =
       socket
@@ -1226,20 +1215,18 @@ defmodule LogflareWeb.Source.SearchLV do
     {:noreply, assign(socket, :ai_assist, ai_assist)}
   end
 
-  def handle_info(:schedule_tail_search, %{assigns: assigns} = socket) do
-    if socket.assigns.tailing? do
-      SearchQueryExecutor.query(assigns.executor_pid, assigns)
+  def handle_info({:timeout, ref, key}, %{assigns: assigns} = socket)
+      when key in [:tailing_timer, :chart_timer] and is_reference(ref) do
+    if assigns.tailing? and assigns[key] == ref do
+      case key do
+        :tailing_timer -> SearchQueryExecutor.query(assigns.executor_pid, assigns)
+        :chart_timer -> SearchQueryExecutor.query_agg(assigns.executor_pid, assigns)
+      end
+
+      {:noreply, assign(socket, key, nil)}
+    else
+      {:noreply, socket}
     end
-
-    {:noreply, socket}
-  end
-
-  def handle_info(:schedule_tail_agg, %{assigns: assigns} = socket) do
-    if socket.assigns.tailing? do
-      SearchQueryExecutor.query_agg(assigns.executor_pid, assigns)
-    end
-
-    {:noreply, socket}
   end
 
   def handle_info({:set_flash, {type, message}}, socket) do
@@ -1286,8 +1273,7 @@ defmodule LogflareWeb.Source.SearchLV do
   defp start_search(socket, querystring, fields) do
     schema_flatmap = SourceSchemas.source_schema_flatmap_or_default(socket.assigns.source)
 
-    maybe_cancel_tailing_timer(socket)
-    SearchQueryExecutor.cancel_query(socket.assigns.executor_pid)
+    socket = cancel_search(socket)
 
     querystring = append_fields_rules(querystring, fields, schema_flatmap)
 
@@ -1574,20 +1560,45 @@ defmodule LogflareWeb.Source.SearchLV do
 
   defp pause_tailing(%{assigns: %{tailing?: false}} = socket), do: socket
 
-  defp pause_tailing(%{assigns: %{executor_pid: executor_pid}} = socket) do
-    maybe_cancel_tailing_timer(socket)
-    SearchQueryExecutor.cancel_query(executor_pid)
-
+  defp pause_tailing(socket) do
     socket
-    |> assign(:tailing?, false)
+    |> cancel_search()
+    |> assign(tailing?: false, loading: false, chart_loading: false)
+  end
+
+  defp cancel_search(socket) do
+    SearchQueryExecutor.cancel_query(socket.assigns.executor_pid)
+    SearchQueryExecutor.cancel_agg(socket.assigns.executor_pid)
+    clear_tail_timers(socket)
+  end
+
+  defp clear_tail_timers(socket) do
+    socket
+    |> set_tail_timer(:tailing_timer, nil)
+    |> set_tail_timer(:chart_timer, nil)
+  end
+
+  # A cancelled timer may already have sent its message. Its reference identifies that tick.
+  defp set_tail_timer(socket, key, interval) do
+    if old = socket.assigns[key], do: Process.cancel_timer(old)
+
+    ref =
+      if socket.assigns.tailing? and is_integer(interval) do
+        :erlang.start_timer(interval, self(), key)
+      end
+
+    assign(socket, key, ref)
   end
 
   defp resume_tailing(socket) do
-    kickoff_queries(socket.assigns.source.token, socket.assigns)
+    socket =
+      socket
+      |> clear_tail_timers()
+      |> assign(:tailing?, true)
+      |> reset_event_pagination()
 
+    kickoff_queries(socket.assigns.source.token, socket.assigns)
     socket
-    |> assign(:tailing?, true)
-    |> reset_event_pagination()
   end
 
   defp hard_play(
@@ -1598,10 +1609,6 @@ defmodule LogflareWeb.Source.SearchLV do
   end
 
   defp hard_play(_ev, %{assigns: prev_assigns} = socket) do
-    %{source: %{token: stoken} = _source} = prev_assigns
-
-    kickoff_queries(stoken, socket.assigns)
-
     socket =
       socket
       |> assign(:tailing?, true)

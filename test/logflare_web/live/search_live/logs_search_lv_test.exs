@@ -2689,7 +2689,8 @@ defmodule LogflareWeb.Source.SearchLVTest do
 
       assert {:ok, 1} = Backends.ingest_logs([event_b], source)
 
-      send(view.pid, :schedule_tail_search)
+      timer = get_view_assigns(view).tailing_timer
+      if timer, do: send(view.pid, {:timeout, timer, :tailing_timer})
 
       view
       |> TestUtils.wait_for_render("#log-events-ordered-event-b-#{timestamp_b}")

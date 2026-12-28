@@ -4,10 +4,6 @@ defmodule LogflareWeb.SearchLV.Utils do
   """
   use LogflareWeb, :html
 
-  def maybe_cancel_tailing_timer(socket) do
-    if socket.assigns.tailing_timer, do: Process.cancel_timer(socket.assigns.tailing_timer)
-  end
-
   def pid_to_string(pid) when is_pid(pid) do
     pid
     |> :erlang.pid_to_list()
