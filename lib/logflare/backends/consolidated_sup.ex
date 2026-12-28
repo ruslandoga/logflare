@@ -57,14 +57,14 @@ defmodule Logflare.Backends.ConsolidatedSup do
   @doc """
   Stops a consolidated pipeline for a backend.
   """
-  @spec stop_pipeline(Backend.t() | non_neg_integer()) :: :ok | {:error, :not_found}
+  @spec stop_pipeline(Backend.t() | non_neg_integer() | pid()) :: :ok | {:error, :not_found}
   def stop_pipeline(%Backend{} = backend) do
     case find_pipeline_pid(backend) do
       nil ->
         {:error, :not_found}
 
       pid ->
-        DynamicSupervisor.terminate_child(@dynamic_sup_name, pid)
+        stop_pipeline(pid)
     end
   end
 
@@ -74,9 +74,12 @@ defmodule Logflare.Backends.ConsolidatedSup do
         {:error, :not_found}
 
       pid ->
-        DynamicSupervisor.terminate_child(@dynamic_sup_name, pid)
+        stop_pipeline(pid)
     end
   end
+
+  def stop_pipeline(pid) when is_pid(pid),
+    do: DynamicSupervisor.terminate_child(@dynamic_sup_name, pid)
 
   @doc """
   Checks if a consolidated pipeline is running for a backend.
