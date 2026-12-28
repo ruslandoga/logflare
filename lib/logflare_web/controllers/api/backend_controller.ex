@@ -9,6 +9,7 @@ defmodule LogflareWeb.Api.BackendController do
   alias LogflareWeb.OpenApi.NotFound
   alias LogflareWeb.OpenApi.UnprocessableEntity
   alias LogflareWeb.OpenApiSchemas.BackendApiParams
+  alias LogflareWeb.OpenApiSchemas.BackendUpdateParams
   alias LogflareWeb.OpenApiSchemas.BackendApiSchema
   alias LogflareWeb.OpenApiSchemas.BackendConnectionTest
   alias LogflareWeb.OpenApiSchemas.BackendConnectionTestParams
@@ -63,9 +64,8 @@ defmodule LogflareWeb.Api.BackendController do
   operation(:update,
     summary: "Update backend",
     parameters: [token: [in: :path, description: "Backend Token", type: :string]],
-    request_body: BackendApiParams.params(),
+    request_body: BackendUpdateParams.params(),
     responses: %{
-      204 => Accepted.response(),
       200 => Accepted.response(BackendApiSchema),
       404 => NotFound.response(),
       422 => UnprocessableEntity.response()
@@ -87,6 +87,19 @@ defmodule LogflareWeb.Api.BackendController do
       end
     end
   end
+
+  operation(:partial_update,
+    summary: "Partially update backend",
+    parameters: [token: [in: :path, description: "Backend Token", type: :string]],
+    request_body: BackendUpdateParams.params(),
+    responses: %{
+      204 => Accepted.response(),
+      404 => NotFound.response(),
+      422 => UnprocessableEntity.response()
+    }
+  )
+
+  def partial_update(conn, params), do: update(conn, params)
 
   operation(:delete,
     summary: "Delete backend",
