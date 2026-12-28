@@ -374,7 +374,9 @@ defmodule Logflare.Endpoints.ResultsCache do
 
   @spec cache_scope(route(), tuple()) :: atom()
   defp cache_scope(:legacy, partition_key) do
-    part = :erlang.phash2(partition_key, System.schedulers_online())
+    part =
+      :erlang.phash2(partition_key, Application.fetch_env!(:logflare, :endpoint_cache_partitions))
+
     "endpoints_#{part}" |> String.to_existing_atom()
   end
 

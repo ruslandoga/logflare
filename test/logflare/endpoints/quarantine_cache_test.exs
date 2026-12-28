@@ -271,7 +271,13 @@ defmodule Logflare.Endpoints.QuarantineCacheTest do
     params = %{"region" => "east", "project" => "north"}
     quarantine = {:quarantine, 1, false}
     {id, version} = ResultsCache.endpoint_cache_key(endpoint)
-    legacy_part = :erlang.phash2({id, version, params}, System.schedulers_online())
+
+    legacy_part =
+      :erlang.phash2(
+        {id, version, params},
+        Application.fetch_env!(:logflare, :endpoint_cache_partitions)
+      )
+
     legacy_scope = String.to_existing_atom("endpoints_#{legacy_part}")
     digest = :crypto.hash(:sha256, :erlang.term_to_binary(params, [:deterministic]))
 
