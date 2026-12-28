@@ -303,7 +303,7 @@ defmodule Logflare.LogEvent do
       when is_list(parsed) do
     new_body =
       Enum.reduce(parsed, le.body, fn %{from_path: from_path, to_path: to_path}, acc ->
-        case get_in(acc, from_path) do
+        case read_path(acc, from_path) do
           nil -> acc
           value -> put_at_path(acc, to_path, value) |> unwrap_put(acc)
         end
@@ -376,13 +376,14 @@ defmodule Logflare.LogEvent do
        ) do
     accessor_path = Map.get(instruction, :accessor_path)
 
-    with raw when is_binary(raw) or is_number(raw) or is_boolean(raw) <- get_in(body, from_path),
+    with raw when is_binary(raw) or is_number(raw) or is_boolean(raw) <-
+           read_path(body, from_path),
          raw_string = to_string(raw),
          true <- Utils.flag("key_values", raw_string),
          {:ok, value} when not is_nil(value) <- lookup.(user_id, raw_string, accessor_path) do
       {:ok, put_at_path(body, to_path, value) |> unwrap_put(body)}
     else
-      :miss -> {:miss, to_string(get_in(body, from_path))}
+      :miss -> {:miss, to_string(read_path(body, from_path))}
       _ -> {:ok, body}
     end
   end
@@ -399,6 +400,10 @@ defmodule Logflare.LogEvent do
 
     replace_body(le, new_body)
   end
+
+  defp read_path(value, []), do: value
+  defp read_path(%{} = map, [key | rest]), do: read_path(Map.get(map, key), rest)
+  defp read_path(_, _), do: nil
 
   @spec unwrap_put({:ok, map()} | :error, map()) :: map()
   defp unwrap_put({:ok, new_body}, _body), do: new_body
