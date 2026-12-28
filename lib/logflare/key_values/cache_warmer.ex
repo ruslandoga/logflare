@@ -250,22 +250,30 @@ defmodule Logflare.KeyValues.CacheWarmer do
   """
   @spec ready?() :: boolean()
   def ready? do
-    built = KeyFilter.built?()
-    warmed = initialized?()
-
-    cond do
-      built and warmed ->
-        true
-
-      # Deliberate failover: if the key values cannot be loaded, the consumer receives anyway and
-      # events go out unenriched, so everyone gets full logs. That is preferred to blocking all
-      # ingestion, because log usage can be refunded afterwards.
-      uptime_ms() >= ready_timeout() ->
+    case status() do
+      %{degraded: true, filter_ready: built, cache_ready: warmed} ->
         report_ready_timeout(built, warmed)
 
-      true ->
-        false
+      %{may_receive: allowed} ->
+        allowed
     end
+  end
+
+  @doc "Reports readiness independently from permission to receive after the startup timeout."
+  def status do
+    built = KeyFilter.built?()
+    warmed = initialized?()
+    uptime = uptime_ms()
+    timeout = ready_timeout()
+    allowed = (built and warmed) or uptime >= timeout
+
+    %{
+      filter_ready: built,
+      cache_ready: warmed,
+      may_receive: allowed,
+      degraded: allowed and not (built and warmed),
+      without_filter_ms: if(built, do: 0, else: max(0, uptime - timeout))
+    }
   end
 
   # ready?/0 is polled by the spool consumer, so the report is latched.

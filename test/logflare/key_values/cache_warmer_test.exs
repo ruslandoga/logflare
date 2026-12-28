@@ -522,4 +522,16 @@ defmodule Logflare.KeyValues.CacheWarmerTest do
   defp cached_keys(user, keys) do
     for {key, _} <- keys, Cachex.get!(Cache, {:lookup, [user.id, key, nil]}), do: key
   end
+
+  test "the consumer timeout grants permission without implying that enrichment is ready" do
+    put_ready_timeout(0)
+
+    assert %{may_receive: true, filter_ready: false, cache_ready: false, degraded: true} =
+             CacheWarmer.status()
+
+    KeyFilter.rebuild(0, fn _ -> :ok end)
+    assert %{filter_ready: true, degraded: true, without_filter_ms: 0} = CacheWarmer.status()
+    :persistent_term.put(@pt_key, true)
+    assert %{filter_ready: true, cache_ready: true, degraded: false} = CacheWarmer.status()
+  end
 end
