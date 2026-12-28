@@ -645,6 +645,12 @@ defmodule Logflare.Telemetry do
         description: "Top processes by memory usage",
         unit: {:byte, :megabyte}
       ),
+      sum("logflare.bigquery.storage_write.missing_responses",
+        event_name: [:logflare, :bigquery, :storage_write, :missing_responses],
+        measurement: :missing,
+        description:
+          "AppendRows requests without a BigQuery reply on a received stream, counted per attempt"
+      ),
       sum("logflare.bigquery.schema.samples.selected",
         event_name: [:logflare, :bigquery, :schema, :report],
         measurement: :samples_selected
