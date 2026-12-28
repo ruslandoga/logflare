@@ -336,15 +336,16 @@ defmodule Logflare.KeyValues.CacheWarmerTest do
       assert KeyFilter.maybe_exists?(user.id, "k1")
     end
 
-    test "the rebuild adds recently changed keys from the primary", %{user: user} do
-      insert(:key_value, user: user, key: "lagging")
+    test "the rebuild reads even older keys on the primary", %{user: user} do
+      insert(:key_value,
+        user: user,
+        key: "lagging",
+        updated_at: DateTime.add(DateTime.utc_now(), -360, :second)
+      )
 
-      Repo
-      |> expect(:all, fn _query -> [] end)
-      |> expect(:all, &call_original(Repo, :all, [&1]))
-      |> expect(:with_primary, &call_original(Repo, :with_primary, [&1]))
+      expect(Repo, :with_primary, &call_original(Repo, :with_primary, [&1]))
 
-      assert {:ok, 0} = CacheWarmer.rebuild_filter()
+      assert {:ok, 1} = CacheWarmer.rebuild_filter()
 
       assert KeyFilter.maybe_exists?(user.id, "lagging")
     end

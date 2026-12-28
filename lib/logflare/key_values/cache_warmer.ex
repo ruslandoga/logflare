@@ -3,6 +3,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
 
   use Cachex.Warmer
 
+  alias Logflare.ContextCache.GuardedFill
   alias Logflare.KeyValues.Cache
   alias Logflare.KeyValues.KeyFilter
   alias Logflare.KeyValues.KeyValue
@@ -67,7 +68,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
 
   @spec refresh_filter() :: :ok | :error
   defp refresh_filter do
-    {:ok, _count} = Repo.apply_with_replica(__MODULE__, :rebuild_filter, [])
+    {:ok, _count} = __MODULE__.rebuild_filter()
     sweep()
     :persistent_term.put(@pt_filter_built_at, DateTime.utc_now())
   rescue
@@ -78,7 +79,10 @@ defmodule Logflare.KeyValues.CacheWarmer do
 
   @spec warm_recent_or_log() :: :ok
   defp warm_recent_or_log do
-    Repo.apply_with_replica(__MODULE__, :warm_recent, [])
+    case Repo.apply_with_replica(__MODULE__, :warm_recent, []) do
+      :ok -> :ok
+      {:error, reason} -> Logger.error("Could not cache recent KeyValues: #{inspect(reason)}")
+    end
   rescue
     e in [DBConnection.ConnectionError, Postgrex.Error] ->
       Logger.error("Error warming recent KeyValues: #{Exception.message(e)}")
@@ -98,27 +102,15 @@ defmodule Logflare.KeyValues.CacheWarmer do
   end
 
   @doc """
-  Rebuilds the `KeyFilter` from every key on the replica, then adds keys from the primary whose
-  `updated_at` is within `@replica_lag_overlap` of the rebuild start.
-
-  The overlap is a time window, not a verified replay position: if the replica lags by more than
-  it, a key inserted before the window that the replica has not replayed reads as absent until the
-  next rebuild.
+  Rebuilds the filter from the primary. A fixed replica lag estimate cannot
+  demonstrate coverage. The old filter stays visible if any page fails.
   """
   @spec rebuild_filter() :: {:ok, non_neg_integer()}
   def rebuild_filter do
-    since = DateTime.add(DateTime.utc_now(), -@replica_lag_overlap, :millisecond)
-
-    count =
-      KeyValue
-      |> Repo.aggregate(:count)
-      |> KeyFilter.rebuild(fn filter ->
-        count = add_keys_after(filter, 0, 0)
-        KeyFilter.add_all(filter, Repo.with_primary(fn -> keys_updated_since(since) end))
-        count
-      end)
-
-    {:ok, count}
+    Repo.with_primary(fn ->
+      expected = Repo.aggregate(KeyValue, :count)
+      {:ok, KeyFilter.rebuild(expected, &add_keys_after(&1, 0, 0))}
+    end)
   end
 
   defp add_keys_after(filter, last_id, count) do
@@ -138,13 +130,6 @@ defmodule Logflare.KeyValues.CacheWarmer do
     end
   end
 
-  defp keys_updated_since(since) do
-    KeyValue
-    |> where([kv], kv.updated_at >= ^since)
-    |> select([kv], {kv.user_id, kv.key})
-    |> Repo.all()
-  end
-
   @doc """
   Deletes cached lookups for keys the `KeyFilter` reports do not exist.
   """
@@ -157,7 +142,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
       _key -> false
     end)
     |> Enum.reduce(0, fn key, count ->
-      {:ok, _} = Cachex.del(Cache, key)
+      {:ok, _} = GuardedFill.invalidate(Cache, [key])
       count + 1
     end)
   end
@@ -181,7 +166,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
     |> join(:inner, [u], kv in assoc(u, :key_value))
     |> order_by([u], desc: u.last_used_at)
     |> limit(^limit)
-    |> select([_u, kv], kv)
+    |> select([_u, kv], struct(kv, [:id, :user_id, :key]))
   end
 
   defp never_used_query(limit) do
@@ -191,6 +176,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
     |> where(not exists(used))
     |> order_by(desc: :updated_at)
     |> limit(^limit)
+    |> select([kv], struct(kv, [:id, :user_id, :key]))
   end
 
   defp put_all(query) do
@@ -198,8 +184,10 @@ defmodule Logflare.KeyValues.CacheWarmer do
     |> Repo.stream()
     |> Stream.chunk_every(@put_chunk)
     |> Enum.reduce(0, fn chunk, count ->
-      put_entries(chunk)
-      count + length(chunk)
+      case put_entries(chunk) do
+        {:ok, true} -> count + length(chunk)
+        failure -> Repo.rollback({:cache_write, failure})
+      end
     end)
   end
 
@@ -207,7 +195,7 @@ defmodule Logflare.KeyValues.CacheWarmer do
   Caches and adds to the `KeyFilter` every key changed since the previous successful run started,
   less a margin for replica lag. Without a previous run, it looks back one hour.
   """
-  @spec warm_recent() :: :ok
+  @spec warm_recent() :: :ok | {:error, term()}
   def warm_recent do
     started_at = DateTime.utc_now()
 
@@ -216,16 +204,52 @@ defmodule Logflare.KeyValues.CacheWarmer do
       |> :persistent_term.get(DateTime.add(started_at, -1, :hour))
       |> DateTime.add(-@replica_lag_overlap, :millisecond)
 
-    key_values = KeyValue |> where([kv], kv.updated_at >= ^since) |> Repo.all()
+    key_values =
+      KeyValue
+      |> where([kv], kv.updated_at >= ^since)
+      |> select([kv], struct(kv, [:id, :user_id, :key]))
+      |> Repo.all()
 
     Enum.each(key_values, &KeyFilter.add(&1.user_id, &1.key))
-    key_values |> Enum.chunk_every(@put_chunk) |> Enum.each(&put_entries/1)
-    :persistent_term.put(@pt_recent_since, started_at)
+
+    with :ok <- put_recent(key_values) do
+      :persistent_term.put(@pt_recent_since, started_at)
+    end
   end
 
-  @spec put_entries([KeyValue.t()]) :: {:ok, boolean()}
+  defp put_recent(key_values) do
+    key_values
+    |> Enum.chunk_every(@put_chunk)
+    |> Enum.reduce_while(:ok, fn chunk, :ok ->
+      case put_entries(chunk) do
+        {:ok, true} -> {:cont, :ok}
+        failure -> {:halt, {:error, {:cache_write, failure}}}
+      end
+    end)
+  end
+
+  @spec put_entries([KeyValue.t()]) :: {:ok, boolean()} | {:error, term()}
   defp put_entries(key_values) do
-    Cachex.put_many(Cache, Enum.map(key_values, &to_cache_entry/1), expire: Cache.lookup_ttl())
+    # Candidate IDs can come from a replica. Reserve each key before reading
+    # its authoritative value, so invalidation can cancel an in-flight load.
+    keys = Enum.map(key_values, &{:lookup, [&1.user_id, &1.key, nil]})
+    ticket = GuardedFill.reserve(Cache, keys)
+    ids = Enum.map(key_values, & &1.id)
+
+    entries =
+      Repo.with_primary(fn ->
+        from(kv in KeyValue, where: kv.id in ^ids)
+        |> Repo.all()
+        |> Enum.map(&to_cache_entry/1)
+        |> Enum.filter(fn {key, _} -> Map.has_key?(ticket, {:pending, key}) end)
+      end)
+
+    with {:ok, :ok} <-
+           GuardedFill.publish(Cache, entries, ticket, refresh: true, expire: Cache.lookup_ttl()) do
+      {:ok, true}
+    end
+  rescue
+    e in [Cachex.Error, MatchError] -> {:error, e}
   end
 
   defp to_cache_entry(%KeyValue{} = kv) do
@@ -234,10 +258,6 @@ defmodule Logflare.KeyValues.CacheWarmer do
 
   @doc """
   When the last full warm completed on this node, or `nil` if none has.
-
-  Entries `put` by the warmer were written at or before this moment, so consumers
-  of write-recency (like `Cache.touch_recent_usages/1`) can use it to tell warmed
-  entries apart from genuine cache misses.
   """
   @spec warmed_at() :: DateTime.t() | nil
   def warmed_at do

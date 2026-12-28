@@ -6,7 +6,7 @@ defmodule Logflare.KeyValues.Cache do
   alias Logflare.Cache.CachexOps
   alias Logflare.ContextCache
   alias Logflare.KeyValues
-  alias Logflare.KeyValues.CacheWarmer
+  alias Logflare.ContextCache.GuardedFill
   alias Logflare.KeyValues.KeyFilter
   alias Logflare.Repo
 
@@ -60,50 +60,40 @@ defmodule Logflare.KeyValues.Cache do
 
   @spec lookup(integer(), String.t(), String.t() | nil) :: term() | nil
   def lookup(user_id, key, accessor_path) do
-    key_args = [user_id, key, accessor_path]
-    cache_key = {:lookup, key_args}
+    case lookup_cached(user_id, key, accessor_path) do
+      {:ok, value} ->
+        value
 
-    Cachex.execute!(__MODULE__, &get_or_fetch(&1, cache_key, key_args))
-    |> case do
-      {:commit, {:cached, v}} -> v
-      {:ignore, {:cached, v}} -> v
-      {:ok, {:cached, v}} -> v
-      false -> nil
+      :miss ->
+        cache_key = {:lookup, [user_id, key, nil]}
+
+        case Cachex.fetch(__MODULE__, cache_key, fn _ ->
+               ticket = GuardedFill.reserve(__MODULE__, [cache_key])
+               emit_db_lookup(1)
+               value = Repo.apply_with_replica(KeyValues, :lookup, [user_id, key, nil])
+               publish([{cache_key, {:cached, value}}], ticket)
+               {:ignore, Cachex.get!(__MODULE__, cache_key)}
+             end) do
+          {status, {:cached, value}} when status in [:ok, :ignore] ->
+            extract(value, accessor_path)
+
+          {:ignore, nil} ->
+            nil
+        end
     end
   end
 
-  @doc """
-  Like `lookup/3`, but never queries the database. Returns `:miss` for a key the `KeyFilter`
-  reports may exist and whose full value is not cached.
-  """
+  @doc "Reads the parent object without querying the database or persisting derived fields."
   @spec lookup_cached(integer(), String.t(), String.t() | nil) :: {:ok, term()} | :miss
   def lookup_cached(user_id, key, accessor_path) do
-    case Cachex.get(__MODULE__, {:lookup, [user_id, key, accessor_path]}) do
-      {:ok, {:cached, value}} -> {:ok, value}
-      {:ok, nil} -> lookup_uncached(user_id, key, accessor_path)
-    end
-  end
-
-  defp lookup_uncached(user_id, key, accessor_path) do
-    if KeyFilter.maybe_exists?(user_id, key),
-      do: extract_cached(user_id, key, accessor_path),
-      else: {:ok, nil}
-  end
-
-  defp extract_cached(_user_id, _key, nil), do: :miss
-
-  defp extract_cached(user_id, key, accessor_path) do
     case Cachex.get(__MODULE__, {:lookup, [user_id, key, nil]}) do
-      {:ok, {:cached, full_value}} ->
-        value = KeyValues.extract_value(full_value, accessor_path)
-        cache_key = {:lookup, [user_id, key, accessor_path]}
-        {:ok, true} = Cachex.put(__MODULE__, cache_key, {:cached, value}, expire: lookup_ttl())
-        {:ok, value}
-
-      {:ok, nil} ->
-        :miss
+      {:ok, {:cached, value}} -> {:ok, extract(value, accessor_path)}
+      {:ok, nil} -> if KeyFilter.maybe_exists?(user_id, key), do: :miss, else: {:ok, nil}
     end
   end
+
+  defp extract(value, nil), do: value
+  defp extract(value, path), do: KeyValues.extract_value(value, path)
 
   @doc """
   Caches the full values of the given keys, for the keys the `KeyFilter` reports may exist and
@@ -121,23 +111,19 @@ defmodule Logflare.KeyValues.Cache do
   end
 
   defp fetch_many(user_id, keys) do
+    ticket = GuardedFill.reserve(__MODULE__, Enum.map(keys, &{:lookup, [user_id, &1, nil]}))
     emit_db_lookup(length(keys))
     found = Repo.apply_with_replica(KeyValues, :lookup_many, [user_id, keys])
     entries = for key <- keys, do: {{:lookup, [user_id, key, nil]}, {:cached, found[key]}}
-    cache_keys = Enum.map(entries, &elem(&1, 0))
-
-    {:ok, _} =
-      Cachex.transaction(__MODULE__, cache_keys, fn worker ->
-        entries
-        |> Enum.reject(fn {cache_key, _value} ->
-          Cachex.exists?(worker, cache_key) == {:ok, true}
-        end)
-        |> put_missing(worker)
-      end)
+    publish(entries, ticket)
   end
 
-  defp put_missing([], _worker), do: {:ok, false}
-  defp put_missing(entries, worker), do: Cachex.put_many(worker, entries, expire: lookup_ttl())
+  defp publish(entries, ticket) do
+    {:ok, :ok} = GuardedFill.publish(__MODULE__, entries, ticket, expire: lookup_ttl())
+
+    demand = for {{:lookup, [id, key, nil]}, _} <- entries, do: {{:demand, id, key}, true}
+    Cachex.put_many!(__MODULE__, demand, expire: @usage_touch_window)
+  end
 
   defp emit_db_lookup(key_count) do
     :telemetry.execute(
@@ -150,78 +136,27 @@ defmodule Logflare.KeyValues.Cache do
   defp cached?(user_id, key),
     do: Cachex.exists?(__MODULE__, {:lookup, [user_id, key, nil]}) == {:ok, true}
 
-  defp get_or_fetch(worker, cache_key, [user_id, key, _accessor_path] = key_args) do
-    with {:ok, nil} <- Cachex.get(worker, cache_key),
-         true <- KeyFilter.maybe_exists?(user_id, key) do
-      Cachex.fetch(worker, cache_key, fn _key -> lookup_fallback(worker, key_args) end)
-    end
-  end
-
-  defp lookup_fallback(worker, [user_id, key, accessor_path] = key_args) do
-    case Cachex.get(worker, {:lookup, [user_id, key, nil]}) do
-      {:ok, {:cached, full_value}} ->
-        value = KeyValues.extract_value(full_value, accessor_path)
-        {:ignore, keep_cached({:lookup, key_args}, {:cached, value})}
-
-      {:ok, nil} ->
-        emit_db_lookup(1)
-        value = Repo.apply_with_replica(KeyValues, :lookup, key_args)
-        {:ignore, keep_cached({:lookup, key_args}, {:cached, value})}
-    end
-  end
-
-  defp keep_cached(cache_key, cached) do
-    {:ok, kept} =
-      Cachex.transaction(__MODULE__, [cache_key], fn worker ->
-        case Cachex.get(worker, cache_key) do
-          {:ok, nil} ->
-            {:ok, true} = Cachex.put(worker, cache_key, cached, expire: lookup_ttl())
-            cached
-
-          {:ok, existing} ->
-            existing
-        end
-      end)
-
-    kept
-  end
-
-  @doc """
-  Records which key-values were recently in use so the next full warm can
-  prioritise them.
-
-  Usage is inferred from entries that entered this node's cache since the last
-  run, excluding those loaded by the warmer itself. The signal is approximate:
-  it captures that a key was needed, not how often it was read.
-
-  Returns the number of `{user_id, key}` pairs whose usage was recorded.
-  """
+  @doc "Records distinct keys loaded for callers in the recent demand window."
   @spec touch_recent_usages(DateTime.t()) :: {:ok, non_neg_integer()}
   def touch_recent_usages(now \\ DateTime.utc_now()) do
-    query = Cachex.Query.build(where: {:>=, :modified, touch_cutoff(now)}, output: :key)
+    query =
+      Cachex.Query.build(
+        where: {:>=, :modified, DateTime.to_unix(now, :millisecond) - @usage_touch_window},
+        output: :key
+      )
 
     __MODULE__
     |> Cachex.stream!(query)
     |> Stream.flat_map(fn
-      {:lookup, [user_id, key, _accessor]} -> [{user_id, key}]
+      {:demand, user_id, key} -> [{user_id, key}]
       _ -> []
     end)
-    |> Stream.uniq()
     |> Stream.chunk_every(@usage_touch_chunk)
     |> Enum.reduce(0, fn pairs, acc ->
       KeyValues.bump_usages(pairs, now)
       acc + length(pairs)
     end)
     |> then(&{:ok, &1})
-  end
-
-  defp touch_cutoff(now) do
-    window_start = DateTime.to_unix(now, :millisecond) - @usage_touch_window
-
-    case CacheWarmer.warmed_at() do
-      nil -> window_start
-      warmed_at -> max(window_start, DateTime.to_unix(warmed_at, :millisecond) + 1)
-    end
   end
 
   @doc """
@@ -231,7 +166,7 @@ defmodule Logflare.KeyValues.Cache do
   @impl ContextCache
   def bust_by(kw) do
     maybe_add_to_filter(kw[:user_id], kw[:key], kw[:exists])
-    delete_keys(keys_to_bust(kw))
+    GuardedFill.invalidate(__MODULE__, keys_to_bust(kw))
   end
 
   defp maybe_add_to_filter(user_id, key, true) when is_integer(user_id) and is_binary(key),
@@ -247,19 +182,9 @@ defmodule Logflare.KeyValues.Cache do
     entries = if user_id, do: [{:count, user_id}], else: []
 
     if user_id && key do
-      lookup_keys = find_lookup_keys(user_id, key)
-      lookup_keys ++ entries
+      [{:lookup, [user_id, key, nil]} | entries]
     else
       entries
     end
-  end
-
-  defp find_lookup_keys(user_id, key) do
-    {:ok, keys} = Cachex.keys(__MODULE__)
-
-    Enum.filter(keys, fn
-      {:lookup, [^user_id, ^key | _]} -> true
-      _ -> false
-    end)
   end
 end

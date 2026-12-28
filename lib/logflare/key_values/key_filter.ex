@@ -77,7 +77,10 @@ defmodule Logflare.KeyValues.KeyFilter do
   """
   @spec add_all(filter(), [{integer(), String.t()}]) :: :ok
   def add_all(filter, pairs) do
-    Enum.each(pairs, &add_absent(filter, &1))
+    Enum.each(pairs, fn pair ->
+      add_absent(filter, pair)
+      unless :cuckoo_filter.contains(filter, pair), do: raise("Incomplete key filter")
+    end)
   end
 
   @doc """

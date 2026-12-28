@@ -6,6 +6,7 @@ defmodule Logflare.Rules.Cache do
   alias Logflare.Backends.Backend
   alias Logflare.Cache.CachexOps
   alias Logflare.ContextCache
+  alias Logflare.ContextCache.GuardedFill
   alias Logflare.Repo
   alias Logflare.Rules
   alias Logflare.Sources.Source
@@ -13,6 +14,7 @@ defmodule Logflare.Rules.Cache do
   def child_spec(_) do
     CachexOps.child_spec(__MODULE__,
       limit: 100_000,
+      transactions: true,
       ttl: to_timeout(hour: 1),
       purge_interval: to_timeout(minute: 5),
       warmer: Rules.CacheWarmer
@@ -34,7 +36,36 @@ defmodule Logflare.Rules.Cache do
     end)
   end
 
-  def list_by_source_id(id), do: apply_repo_fun(__ENV__.function, [id])
+  def list_by_source_id(id) do
+    key = {:list_by_source_id, [id]}
+
+    case Cachex.get!(__MODULE__, key) do
+      {:cached, rules} -> rules
+      nil -> load_source_rules(id, key)
+    end
+  end
+
+  defp load_source_rules(id, key) do
+    ticket = GuardedFill.reserve(__MODULE__, [key])
+
+    result =
+      CachexOps.commit_or_ignore(fn ->
+        Repo.with_primary(fn -> Rules.list_by_source_id(id) end)
+      end)
+
+    case result do
+      {:commit, {:cached, rules} = value} ->
+        {:ok, :ok} = GuardedFill.publish(__MODULE__, [{key, value}], ticket, [])
+        rules
+
+      error ->
+        CachexOps.fetch_value(__MODULE__, key, error)
+    end
+  end
+
+  @impl ContextCache
+  def bust_by(kw), do: GuardedFill.invalidate(__MODULE__, keys_to_bust(kw))
+
   def list_by_backend_id(id), do: apply_repo_fun(__ENV__.function, [id])
 
   def rules_tree_by_source_id(id), do: apply_repo_fun(__ENV__.function, [id])
