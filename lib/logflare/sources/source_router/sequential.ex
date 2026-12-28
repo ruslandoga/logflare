@@ -38,6 +38,9 @@ defmodule Logflare.Sources.SourceRouter.Sequential do
         is_nil(le_value) ->
           false
 
+        operator == :level_range ->
+          le_value in lql_filter.values
+
         operator == :range ->
           [lvalue, rvalue] = lql_filter.values
           le_value >= lvalue and le_value <= rvalue

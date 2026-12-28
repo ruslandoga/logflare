@@ -768,11 +768,9 @@ defmodule Logflare.Logs.SearchOperations do
       ) do
     chart_rule = hd(so.chart_rules)
 
-    non_chart_filters = reject_chart_filters(filter_rules, chart_rule)
-
     case so.backend_type do
       :postgres ->
-        query = Lql.apply_filter_rules(query, non_chart_filters, dialect: so.backend_type)
+        query = Lql.apply_filter_rules(query, filter_rules, dialect: so.backend_type)
 
         query =
           case keys do
@@ -796,7 +794,7 @@ defmodule Logflare.Logs.SearchOperations do
         %{so | query: query}
 
       :bigquery ->
-        apply_bq_numeric_aggs(so, non_chart_filters, keys)
+        apply_bq_numeric_aggs(so, reject_chart_filters(filter_rules, chart_rule), keys)
     end
   end
 
@@ -867,16 +865,8 @@ defmodule Logflare.Logs.SearchOperations do
       end)
 
     Enum.reduce(filter_rules, q, fn
-      %FilterRule{path: ^p, operator: operator, value: value, modifiers: modifiers}, acc ->
-        where(
-          acc,
-          ^Lql.transform_filter_rule(%FilterRule{
-            path: p,
-            operator: operator,
-            value: value,
-            modifiers: modifiers
-          })
-        )
+      %FilterRule{path: ^p} = rule, acc ->
+        where(acc, ^Lql.transform_filter_rule(rule))
 
       %FilterRule{}, acc ->
         acc

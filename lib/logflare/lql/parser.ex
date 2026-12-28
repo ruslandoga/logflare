@@ -31,7 +31,7 @@ defmodule Logflare.Lql.Parser do
         chart_clause(),
         select_clause(),
         timestamp_clause(),
-        metadata_level_clause(),
+        metadata_level_clause() |> reduce(:level_range),
         metadata_clause(),
         field_clause(),
         quoted_string(:quoted_event_message),
@@ -52,10 +52,7 @@ defmodule Logflare.Lql.Parser do
   def parse(""), do: {:ok, []}
 
   def parse(querystring) do
-    {:ok, rules, _, _, _, _} =
-      querystring
-      |> String.trim()
-      |> do_parse()
+    rules = parse_all(querystring)
 
     {from_rule_tokens, remaining_rules} =
       rules
@@ -121,79 +118,84 @@ defmodule Logflare.Lql.Parser do
   end
 
   def parse(querystring, typemap) when is_binary(querystring) and is_map(typemap) do
-    parsed =
-      querystring
-      |> String.trim()
-      |> do_parse()
+    rules = parse_all(querystring)
 
-    case parsed do
-      {:ok, rules, "", _, {_, _}, _} ->
-        {chart_rule_tokens, remaining_rules} =
-          rules
-          |> List.flatten()
-          |> Enum.split_with(fn
-            {:chart, _} -> true
-            _ -> false
-          end)
+    {chart_rule_tokens, remaining_rules} =
+      rules
+      |> List.flatten()
+      |> Enum.split_with(fn
+        {:chart, _} -> true
+        _ -> false
+      end)
 
-        {select_rule_tokens, remaining_rules2} =
-          remaining_rules
-          |> Enum.split_with(fn
-            {:select, _} -> true
-            _ -> false
-          end)
+    {select_rule_tokens, remaining_rules2} =
+      remaining_rules
+      |> Enum.split_with(fn
+        {:select, _} -> true
+        _ -> false
+      end)
 
-        {from_rule_tokens, other_rules} =
-          remaining_rules2
-          |> Enum.split_with(fn
-            {:from, _} -> true
-            _ -> false
-          end)
+    {from_rule_tokens, other_rules} =
+      remaining_rules2
+      |> Enum.split_with(fn
+        {:from, _} -> true
+        _ -> false
+      end)
 
-        chart_rules =
-          chart_rule_tokens
-          |> build_chart_rules()
-          |> Enum.map(&build_chart_rule(&1, typemap, querystring))
+    chart_rules =
+      chart_rule_tokens
+      |> build_chart_rules()
+      |> Enum.map(&build_chart_rule(&1, typemap, querystring))
 
-        from_rule = build_from_rule(from_rule_tokens)
+    from_rule = build_from_rule(from_rule_tokens)
 
-        select_rules =
-          select_rule_tokens
-          |> Enum.map(fn {:select, fields} ->
-            select_rule =
-              fields
-              |> Map.new()
-              |> Map.put(:wildcard, Map.get(Map.new(fields), :path) == "*")
+    select_rules =
+      select_rule_tokens
+      |> Enum.map(fn {:select, fields} ->
+        select_rule =
+          fields
+          |> Map.new()
+          |> Map.put(:wildcard, Map.get(Map.new(fields), :path) == "*")
 
-            struct!(SelectRule, select_rule)
-          end)
+        struct!(SelectRule, select_rule)
+      end)
 
-        rules =
-          Enum.map(other_rules, fn
-            %FilterRule{path: path} = rule ->
-              type = get_path_type(typemap, path, querystring)
-              maybe_cast_value(rule, type)
-          end)
+    rules =
+      Enum.map(other_rules, fn
+        %FilterRule{path: path} = rule ->
+          type = get_path_type(typemap, path, querystring)
+          maybe_cast_value(rule, type)
+      end)
 
-        rules =
-          ([from_rule | chart_rules] ++ select_rules ++ rules)
-          |> List.flatten()
-          |> Enum.reject(&is_nil/1)
+    rules =
+      ([from_rule | chart_rules] ++ select_rules ++ rules)
+      |> List.flatten()
+      |> Enum.reject(&is_nil/1)
 
-        {:ok, rules}
-
-      {:ok, _rules, rest, _, {_, _}, _} ->
-        {:error, "LQL parser doesn't know how to handle this part: #{rest}"}
-
-      {:error, err, _, _, _, _} ->
-        {:error, err}
-    end
+    {:ok, rules}
   catch
     {suggested_querystring, err} ->
       {:error, :field_not_found, suggested_querystring, err}
 
     err ->
       {:error, err}
+  end
+
+  defp parse_all(query) do
+    case do_parse(String.trim(query)) do
+      {:ok, rules, "", _, _, _} -> rules
+      {:ok, _, rest, _, _, _} -> throw("LQL parser doesn't know how to handle this part: #{rest}")
+      {:error, error, _, _, _, _} -> throw(error)
+    end
+  end
+
+  # The combinator expands one range. Group it before flattening independent clauses.
+  defp level_range([levels]) do
+    %FilterRule{
+      path: "metadata.level",
+      operator: :level_range,
+      values: Enum.map(levels, & &1.value)
+    }
   end
 
   @spec build_from_rule([{:from, Keyword.t()}]) :: FromRule.t() | nil
@@ -279,6 +281,8 @@ defmodule Logflare.Lql.Parser do
 
   # cast without typing, best effort
   @spec maybe_cast_value(FilterRule.t()) :: FilterRule.t()
+  defp maybe_cast_value(%{modifiers: %{quoted_string: true}} = c), do: c
+  defp maybe_cast_value(%{operator: :"~"} = c), do: c
   defp maybe_cast_value(%{value: "true"} = c), do: %{c | value: true}
   defp maybe_cast_value(%{value: "false"} = c), do: %{c | value: false}
 

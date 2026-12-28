@@ -54,28 +54,10 @@ defmodule Logflare.DateTimeUtils do
 
   """
   def humanize_timezone_offset(offset) do
-    {hours, minutes, _, _} =
-      offset
-      |> Timex.Duration.from_seconds()
-      |> Timex.Duration.to_clock()
-
-    hours =
-      case "#{hours}" do
-        "-" <> rest when abs(hours) < 10 -> "-0" <> rest
-        rest when abs(hours) < 10 -> "+0" <> rest
-        x when hours >= 10 -> "+" <> x
-        x when hours <= 10 -> x
-      end
-
-    minutes_prefix =
-      if abs(minutes) < 10 do
-        "0"
-      else
-        ""
-      end
-
-    minutes = "#{minutes_prefix}#{minutes}"
-
-    "#{hours}:#{minutes}"
+    sign = if offset < 0, do: "-", else: "+"
+    total = div(abs(offset), 60)
+    hours = total |> div(60) |> Integer.to_string() |> String.pad_leading(2, "0")
+    minutes = total |> rem(60) |> Integer.to_string() |> String.pad_leading(2, "0")
+    sign <> hours <> ":" <> minutes
   end
 end

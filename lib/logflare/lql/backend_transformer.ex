@@ -30,6 +30,17 @@ defmodule Logflare.Lql.BackendTransformer do
           | :list_includes_regexp
           | :string_contains
           | :range
+          | :level_range
+
+  # Level alternatives share one field binding and one negation.
+  @doc false
+  def any_level(field, [first | rest]) do
+    import Ecto.Query
+
+    Enum.reduce(rest, dynamic(^field == ^first), fn level, predicate ->
+      dynamic(^predicate or ^field == ^level)
+    end)
+  end
 
   @type dialects :: :bigquery | :clickhouse | :postgres
 

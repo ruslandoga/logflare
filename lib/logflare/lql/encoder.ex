@@ -122,6 +122,10 @@ defmodule Logflare.Lql.Encoder do
 
   defp to_fragment(%FilterRule{path: "event_message", value: v, operator: :"~"}), do: "~#{v}"
 
+  defp to_fragment(%FilterRule{operator: :level_range, values: levels}) do
+    "m.level:#{hd(levels)}..#{List.last(levels)}"
+  end
+
   defp to_fragment(%FilterRule{path: path, operator: :range, values: values}) do
     "#{path}:#{Enum.map_join(values, "..", &format_generic_filter_value/1)}"
     |> String.replace_leading("timestamp:", "t:")

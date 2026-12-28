@@ -674,14 +674,7 @@ defmodule Logflare.Lql.ParserTest do
             {"metadata.level:notice..warning", ["notice", "warning"]},
             {"metadata.level:debug..error", ["debug", "info", "notice", "warning", "error"]}
           ] do
-        lql_rules =
-          for level <- levels do
-            %FilterRule{
-              operator: :=,
-              path: "metadata.level",
-              value: level
-            }
-          end
+        lql_rules = [%FilterRule{operator: :level_range, path: "metadata.level", values: levels}]
 
         assert {:ok, lql_rules} == Parser.parse(qs, schema)
       end
