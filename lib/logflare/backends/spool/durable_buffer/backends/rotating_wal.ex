@@ -20,16 +20,9 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
   `recover_sealed_segments/1` re-dispatches leftover `.sealed` files to
   workers.
 
-  A `Worker` is started unlinked (see its own moduledoc) and only
-  monitored, so a crash there can't take down the local WAL commit path
-  — but that also means a dead `Worker` would otherwise sit in the pool
-  forever, silently swallowing every future dispatch `Enum.random/1`
-  happens to route to it. `commit/4` checks liveness on every call and
-  respawns any dead worker (same `sub_partition_index`), then re-runs
-  `recover_sealed_segments/1` to pick back up whatever the dead worker
-  was holding — accepting a narrow chance of double-dispatching some
-  other, still in-flight segment, traded for not waiting on a full
-  backend restart to recover.
+  Each path belongs to one worker or awaits a retry. Replacing a worker
+  clears only its assignments. When the writer count drops, partition zero
+  recovers retired partitions without admitting new writes to them.
 
   Rotation is triggered by `max_batch_bytes`, or by `max_rotation_interval_ms`
   elapsing since the last rotation — whichever comes first. The size check
@@ -60,6 +53,8 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
   def init_config(opts) do
     %{
       wal_dir: Keyword.fetch!(opts, :wal_dir),
+      partitions: Keyword.get(opts, :partitions),
+      retry_ms: Keyword.get(opts, :retry_ms, 1_000),
       max_batch_bytes: Keyword.get(opts, :max_batch_bytes, @default_max_batch_bytes),
       max_rotation_interval_ms:
         Keyword.get(opts, :max_rotation_interval_ms, @default_max_rotation_interval_ms),
@@ -86,15 +81,14 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
       fd: fd,
       path: path,
       offset: offset,
-      pending_bytes: 0,
+      pending_bytes: offset,
+      assignments: %{},
       last_rotation_at: last_rotation_at,
       flush_timer: flush_timer,
       workers: start_workers(config, partition_index)
     }
 
-    recover_sealed_segments(state)
-
-    {:ok, state}
+    {:ok, recover_sealed_segments(state)}
   end
 
   @impl true
@@ -122,9 +116,24 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
 
   @impl true
   def handle_message(:flush_tick, state) do
-    state = replace_dead_workers(state)
+    state = state |> replace_dead_workers() |> retry_due()
     state = if state.pending_bytes > 0 and should_rotate?(state), do: rotate(state), else: state
     {[], state}
+  end
+
+  def handle_message({:segment_result, pid, path, result}, state) do
+    case state.assignments do
+      %{^path => {:owner, ^pid, attempts}} when result == :retry ->
+        delay = min(60_000, state.config.retry_ms * Integer.pow(2, min(attempts, 16)))
+        due = System.monotonic_time(:millisecond) + delay
+        {[], put_in(state.assignments[path], {:retry, due, attempts + 1})}
+
+      %{^path => {:owner, ^pid, _}} ->
+        {[], %{state | assignments: Map.delete(state.assignments, path)}}
+
+      _ ->
+        {[], state}
+    end
   end
 
   @impl true
@@ -172,31 +181,42 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
 
     sealed_path = WalPaths.sealed(state.config.wal_dir, state.partition_index)
 
-    case File.rename(state.path, sealed_path) do
-      :ok ->
-        dispatch_to_worker(state, sealed_path)
+    state =
+      case File.rename(state.path, sealed_path) do
+        :ok ->
+          state
+          |> dispatch_to_worker(sealed_path, 0)
+          |> Map.merge(%{
+            offset: 0,
+            pending_bytes: 0,
+            last_rotation_at: System.monotonic_time(:millisecond)
+          })
 
-      {:error, reason} ->
-        Logger.error(
-          "durable_buffer_rotating_wal: failed to rotate WAL segment: #{inspect(reason)}"
-        )
-    end
+        {:error, reason} ->
+          Logger.error("Failed to rotate WAL segment: #{inspect(reason)}")
+          state
+      end
 
     {:ok, fd} = :file.open(state.path, [:append, :raw, :binary])
-
-    %{
-      state
-      | fd: fd,
-        pending_bytes: 0,
-        last_rotation_at: System.monotonic_time(:millisecond)
-    }
+    %{state | fd: fd}
   end
 
-  defp dispatch_to_worker(state, sealed_path) do
-    state.workers
-    |> Enum.random()
-    |> Map.fetch!(:pid)
-    |> Worker.commit_segment(sealed_path)
+  defp dispatch_to_worker(state, path, attempts) do
+    %{pid: pid} = Enum.random(state.workers)
+    Worker.commit_segment(pid, path)
+    put_in(state.assignments[path], {:owner, pid, attempts})
+  end
+
+  defp retry_due(state) do
+    now = System.monotonic_time(:millisecond)
+
+    Enum.reduce(state.assignments, state, fn
+      {path, {:retry, due, attempts}}, acc when due <= now ->
+        dispatch_to_worker(acc, path, attempts)
+
+      _, acc ->
+        acc
+    end)
   end
 
   defp replace_dead_workers(state) do
@@ -213,9 +233,19 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
         end
       end)
 
-    state = %{state | workers: workers}
-    if any_replaced?, do: recover_sealed_segments(state)
-    state
+    if any_replaced? do
+      active = MapSet.new(workers, & &1.pid)
+
+      kept =
+        Map.reject(state.assignments, fn
+          {_, {:owner, pid, _}} -> not MapSet.member?(active, pid)
+          _ -> false
+        end)
+
+      recover_sealed_segments(%{state | workers: workers, assignments: kept})
+    else
+      state
+    end
   end
 
   defp start_workers(config, partition_index) do
@@ -233,10 +263,33 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.RotatingWal do
   end
 
   defp recover_sealed_segments(state) do
-    pattern = WalPaths.sealed_glob(state.config.wal_dir, state.partition_index)
+    dir = state.config.wal_dir
 
-    for path <- Path.wildcard(pattern) do
-      dispatch_to_worker(state, path)
+    for index <- [state.partition_index | retired_partitions(state)],
+        path <- Path.wildcard(WalPaths.sealed_glob(dir, index)),
+        not Map.has_key?(state.assignments, path),
+        reduce: state do
+      acc -> dispatch_to_worker(acc, path, 0)
     end
   end
+
+  defp retired_partitions(%{partition_index: 0, config: %{partitions: count, wal_dir: dir}})
+       when is_integer(count) do
+    indices =
+      for name <- File.ls!(dir),
+          [_, digits] <- [Regex.run(~r/^p(\d+)(?:\.wal|-.+\.sealed)$/, name)],
+          index = String.to_integer(digits),
+          index >= count,
+          uniq: true,
+          do: index
+
+    for index <- indices do
+      path = WalPaths.active(dir, index)
+      {offset, _} = WAL.recover!(path)
+      if offset > 0, do: File.rename!(path, WalPaths.sealed(dir, index))
+      index
+    end
+  end
+
+  defp retired_partitions(_state), do: []
 end
