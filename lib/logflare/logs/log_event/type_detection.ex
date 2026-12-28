@@ -16,6 +16,7 @@ defmodule Logflare.LogEvent.TypeDetection do
   @spec detect(map()) :: event_type()
   def detect(%{"metadata" => %{"type" => "span"}}), do: :trace
   def detect(%{"metadata" => %{"type" => "metric"}}), do: :metric
+  def detect(%{"metadata" => %{"type" => "log"}}), do: :log
   def detect(%{"metadata" => %{"type" => "event"}}), do: :log
   def detect(%{"metadata" => %{"type" => "otel_log"}}), do: :log
 
@@ -46,11 +47,12 @@ defmodule Logflare.LogEvent.TypeDetection do
   defp has_span_field?(params) do
     is_non_empty_binary(params["parent_span_id"]) or
       is_non_empty_binary(params["parentSpanId"]) or
-      is_non_empty_binary(params["start_time"]) or
-      is_non_empty_binary(params["end_time"]) or
-      is_non_empty_binary(params["duration"]) or
-      is_non_empty_binary(params["duration_ms"]) or
-      is_non_empty_binary(params["duration_ns"])
+      Enum.any?(
+        ~w(start_time startTime start_time_unix_nano startTimeUnixNano end_time endTime end_time_unix_nano endTimeUnixNano duration duration_ms duration_us duration_ns),
+        fn key ->
+          is_number(params[key]) or is_non_empty_binary(params[key])
+        end
+      )
   end
 
   defp metric?(params) do
@@ -59,6 +61,7 @@ defmodule Logflare.LogEvent.TypeDetection do
 
   defp has_metric_name?(params) do
     is_non_empty_binary(params["metric_type"]) or
+      is_non_empty_binary(params["metric_name"]) or
       is_non_empty_binary(params["metric"])
   end
 
