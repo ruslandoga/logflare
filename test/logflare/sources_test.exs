@@ -342,6 +342,34 @@ defmodule Logflare.SourcesTest do
       assert Sources.get(source.id).description == "after"
     end
 
+    test "only the failed field needs a retry and unrelated edits leave the table alone", %{
+      source: source
+    } do
+      expect(BigQuery, :patch_table_ttl, fn _, _, _, _ -> {:ok, %{}} end)
+
+      expect(BigQuery, :patch_table_clustering, fn _, ["session_id", "timestamp"], _, _ ->
+        {:error, :timeout}
+      end)
+
+      assert {:error, {:bigquery_sync_failed, saved, [:bigquery_clustering_fields]}} =
+               Sources.update_source_by_user(source, %{
+                 retention_days: 12,
+                 bigquery_clustering_fields: "session_id"
+               })
+
+      assert Repo.reload!(source).bigquery_clustering_fields == "session_id"
+      assert {:ok, edited} = Sources.update_source_by_user(saved, %{description: "edited"})
+
+      expect(BigQuery, :patch_table_clustering, fn _, ["session_id", "timestamp"], _, _ ->
+        {:ok, %{}}
+      end)
+
+      assert {:ok, _} =
+               Sources.update_source_by_user(edited, %{
+                 "bigquery_clustering_fields" => "session_id"
+               })
+    end
+
     test "rolls back the update and skips BigQuery patches when the callback fails", %{
       source: source
     } do

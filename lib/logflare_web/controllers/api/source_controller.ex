@@ -77,7 +77,11 @@ defmodule LogflareWeb.Api.SourceController do
       204 => Accepted.response(),
       200 => Source.response(),
       404 => NotFound.response(),
-      422 => UnprocessableEntity.response()
+      422 => UnprocessableEntity.response(),
+      502 => %OpenApiSpex.Response{
+        description:
+          "Source saved. BigQuery could not confirm one or more settings. Check the current source and retry only the fields in failed_settings."
+      }
     }
   )
 
@@ -102,6 +106,19 @@ defmodule LogflareWeb.Api.SourceController do
           |> put_status(200)
           |> json(with_enrichment_rules(source))
       end
+    else
+      {:error, {:bigquery_sync_failed, _saved, fields}} ->
+        conn
+        |> put_status(:bad_gateway)
+        |> json(%{
+          source_saved: true,
+          failed_settings: fields,
+          error:
+            "Logflare saved the source. Check its current settings and resend only the failed BigQuery fields to retry."
+        })
+
+      error ->
+        error
     end
   end
 
