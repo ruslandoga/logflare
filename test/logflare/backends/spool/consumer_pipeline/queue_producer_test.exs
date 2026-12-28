@@ -708,18 +708,17 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       # exactly one more segment through — that segment alone immediately
       # re-exhausts the tiny 1-byte budget, so this has to happen once per
       # remaining segment, not just once for all of them.
-      in_flight_ref = :sys.get_state(pid).state.in_flight_ref
-      :atomics.sub(in_flight_ref, 1, byte_size(first.segment))
+      ConsumerPipeline.ack(:noop, [ConsumerPipeline.transform(first, [])], [])
       [second] = GenStage.stream([{pid, max_demand: 10}]) |> Enum.take(1)
       assert emitted_ids([second]) == ["e2"]
 
       refute_receive {:acked, "h1"}, 300
 
-      :atomics.sub(in_flight_ref, 1, byte_size(second.segment))
+      ConsumerPipeline.ack(:noop, [ConsumerPipeline.transform(second, [])], [])
       [third] = GenStage.stream([{pid, max_demand: 10}]) |> Enum.take(1)
       assert emitted_ids([third]) == ["e3"]
       refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1", 3)
+      assert_spool_ack_registered("h1", 1)
     end
 
     test "an :infinity budget (the default) emits every segment without capping" do

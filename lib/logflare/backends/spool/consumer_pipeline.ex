@@ -10,7 +10,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline do
   alias Logflare.Backends.Spool.ConsumerPipeline.QueueProducer
   alias Logflare.Backends.Spool.MemoryMonitor
   alias Logflare.Backends.Spool.ProviderConfig
-  alias Logflare.Backends.Spool.SpoolAck
+  alias Logflare.Backends.Spool.ConsumerPipeline.SegmentBudget
   alias Logflare.Sources
 
   @behaviour Broadway.Acknowledger
@@ -69,7 +69,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline do
 
   @spec transform(map(), keyword()) :: Message.t()
   def transform(%{segment: segment, handle: handle} = unparsed, _opts) do
-    in_flight_ref = QueueProducer.get_in_flight_ref()
+    {in_flight_ref, unparsed} = Map.pop(unparsed, :in_flight_ref)
 
     %Message{
       data: unparsed,
@@ -81,13 +81,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline do
 
   @impl Broadway.Acknowledger
   def ack(_ack_ref, successful, failed) do
-    Enum.each(failed, fn message ->
-      if ref = in_flight_ref_of(message), do: QueueProducer.require_probe(ref)
-      SpoolAck.abandon(handle_of(message))
-    end)
-
-    decrement_in_flight(successful ++ failed)
-    release_segment_bumps(successful)
+    SegmentBudget.settle(Enum.map(successful, &ack_data/1), Enum.map(failed, &ack_data/1))
 
     if failed != [] do
       :telemetry.execute(
@@ -102,34 +96,9 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline do
     :ok
   end
 
-  defp release_segment_bumps(messages) do
-    messages
-    |> Enum.frequencies_by(&handle_of/1)
-    |> Enum.each(fn {handle, count} -> SpoolAck.ack(handle, count) end)
-  end
-
-  @spec decrement_in_flight([Message.t()]) :: :ok
-  defp decrement_in_flight(messages) do
-    messages
-    |> Enum.group_by(&in_flight_ref_of/1, &bytes_of/1)
-    |> Enum.each(fn
-      {nil, _bytes} -> :ok
-      {ref, bytes} -> :atomics.sub(ref, 1, Enum.sum(bytes))
-    end)
-  end
-
-  # Tolerates the shapes hand-built test messages use (acknowledger: nil, or
-  # a {mod, ref, nil} placeholder) as well as the real transform/2 output.
-  defp in_flight_ref_of(%{acknowledger: {_, _, %{} = ack_data}}),
-    do: Map.get(ack_data, :in_flight_ref)
-
-  defp in_flight_ref_of(_), do: nil
-
-  defp bytes_of(%{acknowledger: {_, _, %{} = ack_data}}), do: Map.get(ack_data, :bytes, 0)
-  defp bytes_of(_), do: 0
-
-  defp handle_of(%{acknowledger: {_, _, %{} = ack_data}}), do: Map.get(ack_data, :handle)
-  defp handle_of(_), do: nil
+  defp ack_data(%{acknowledger: {_, _, %{} = data}}), do: data
+  defp ack_data(_), do: %{}
+  defp handle_of(message), do: ack_data(message)[:handle]
 
   # Segments stay encoded until handle_batch/4. A binary crosses the
   # processor -> batcher -> batch processor hops by reference, while decoded

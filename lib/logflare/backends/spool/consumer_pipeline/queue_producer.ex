@@ -84,6 +84,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   require Logger
 
   alias Logflare.Backends
+  alias Logflare.Backends.Spool.ConsumerPipeline.SegmentBudget
   alias Logflare.Backends.Spool.Encoder
   alias Logflare.Backends.Spool.MemoryMonitor
   alias Logflare.Backends.Spool.SpoolAck
@@ -92,26 +93,12 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   alias Logflare.Utils.Tasks
 
   @probe_timeout 1_000
-  @probe_slot 2
 
   @throttle_interval 100
   @min_backoff 100
   @max_backoff 1_000
-  # Process-dictionary key for this producer's in-flight :atomics ref —
-  # read by ConsumerPipeline.transform/2, run in this same process.
-  @in_flight_key :spool_queue_producer_in_flight_ref
 
-  @doc "Returns this producer's in-flight ref — must be called from within the producer's own process."
-  @spec get_in_flight_ref() :: :atomics.atomics_ref() | nil
-  def get_in_flight_ref, do: Process.get(@in_flight_key)
-
-  @doc """
-  Requires a fresh metadata check before the producer's next receive.
-  Slot one tracks bytes. Slot two counts failures since the last successful
-  probe, so a failure during a probe invalidates its result.
-  """
-  @spec require_probe(:atomics.atomics_ref()) :: :ok
-  def require_probe(ref), do: :atomics.add(ref, @probe_slot, 1)
+  defdelegate require_probe(ref), to: SegmentBudget
 
   @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_link(opts) do
@@ -133,8 +120,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
     bucket = Keyword.fetch!(opts, :bucket)
     storage_mod = Keyword.fetch!(opts, :storage_mod)
     queue_mod = Keyword.fetch!(opts, :queue_mod)
-    in_flight_ref = :atomics.new(2, signed: true)
-    require_probe(in_flight_ref)
+    in_flight_ref = SegmentBudget.new()
 
     state = %{
       queue_url: queue_url,
@@ -157,8 +143,6 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       # stop_receiving/2 clears this on graceful shutdown but lets the current file keep emitting.
       receiving: not Readiness.draining?()
     }
-
-    Process.put(@in_flight_key, in_flight_ref)
 
     {:producer, schedule_poll(state, 0)}
   end
@@ -256,7 +240,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       [:logflare, :backends, :spool, :consumer, :poll],
       %{
         duration: duration,
-        probe_required: min(:atomics.get(state.in_flight_ref, @probe_slot), 1)
+        probe_required: if(SegmentBudget.probe_required?(state.in_flight_ref), do: 1, else: 0)
       },
       %{idle: idle?}
     )
@@ -464,23 +448,12 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   defp emit_from_buffer(%{demand: 0} = state), do: {[], state}
 
   defp emit_from_buffer(state) do
-    nothing_in_flight? = :atomics.get(state.in_flight_ref, 1) == 0
+    ref = state.in_flight_ref
 
-    count =
-      take_count_within_budget(
-        state.current.segments,
-        state.demand,
-        available_in_flight(state),
-        nothing_in_flight?
-      )
+    {to_emit, remaining} =
+      SegmentBudget.reserve(ref, state.current.segments, state.demand, state.max_in_flight)
 
-    {to_emit, remaining} = Enum.split(state.current.segments, count)
-    bytes_emitted = Enum.sum(Enum.map(to_emit, &byte_size/1))
-
-    if to_emit != [], do: :atomics.add(state.in_flight_ref, 1, bytes_emitted)
-
-    handle = state.current.handle
-    events = Enum.map(to_emit, &%{segment: &1, handle: handle})
+    events = Enum.map(to_emit, &%{segment: &1, handle: state.current.handle, in_flight_ref: ref})
 
     new_state = %{
       state
@@ -491,42 +464,12 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
     {events, new_state}
   end
 
-  # How many of the first `max_count` segments fit within `available_bytes`.
-  # The first segment is exempt from the budget only when nothing is
-  # currently in flight at all, so a segment bigger than the whole budget
-  # can't permanently stall this producer.
-  defp take_count_within_budget(segments, max_count, available_bytes, nothing_in_flight?) do
-    segments
-    |> Enum.take(max_count)
-    |> Enum.reduce_while({0, 0}, fn segment, {count, bytes_used} ->
-      size = byte_size(segment)
-      exempt? = count == 0 and nothing_in_flight?
-
-      if not exempt? and bytes_used + size > available_bytes do
-        {:halt, {count, bytes_used}}
-      else
-        {:cont, {count + 1, bytes_used + size}}
-      end
-    end)
-    |> elem(0)
-  end
-
-  # A generous safety valve mirroring BufferProducer's capped_fetch_amount/2, not
-  # a fine-grained flow-control knob — caps how many bytes this producer will
-  # hand to Broadway once too much already-emitted work is sitting unacked,
-  # e.g. stuck deep in the batcher's own buffering while a destination backend
-  # is slow. Should never engage during healthy operation.
-  defp available_in_flight(%{max_in_flight: :infinity}), do: :infinity
-
-  defp available_in_flight(%{in_flight_ref: ref, max_in_flight: max_in_flight}) do
-    max(max_in_flight - :atomics.get(ref, 1), 0)
-  end
-
   # True when there are lines buffered and demand waiting for them, but no
   # in-flight capacity to emit into right now — the specific condition that
   # warrants a fast retry instead of waiting out the normal poll cadence.
   defp capped_by_in_flight?(state) do
-    buffered?(state) and state.demand > 0 and available_in_flight(state) == 0
+    buffered?(state) and state.demand > 0 and
+      SegmentBudget.full?(state.in_flight_ref, state.max_in_flight)
   end
 
   # Wraps do_fetch_next so an unexpected exception always yields a normal
@@ -548,16 +491,10 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   end
 
   defp admitted?(ref) do
-    case :atomics.get(ref, @probe_slot) do
-      0 ->
-        true
-
-      failures ->
-        probe = fn -> Repo.metadata_pools_available?(@probe_timeout) end
-
-        Tasks.run_within(probe, @probe_timeout) == {:ok, true} and
-          :atomics.compare_exchange(ref, @probe_slot, failures, 0) == :ok
-    end
+    SegmentBudget.admitted?(ref, fn ->
+      probe = fn -> Repo.metadata_pools_available?(@probe_timeout) end
+      Tasks.run_within(probe, @probe_timeout) == {:ok, true}
+    end)
   end
 
   defp do_fetch_next(queue_url, bucket, queue_mod, storage_mod) do
