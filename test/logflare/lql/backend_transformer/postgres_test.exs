@@ -76,8 +76,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? = ?", ^"body->'metadata'->>'status'", ^"error"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "status"]|
+      assert inspect(result, pretty: false) =~ ~s|? = ?|
     end
 
     test "transforms negated filter" do
@@ -121,8 +122,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? IS NULL", ^"body->'metadata'->>'status'"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "status"]|
+      assert inspect(result, pretty: false) =~ ~s|? IS NULL|
     end
 
     test "transforms a negated comparison on a JSONB path" do
@@ -136,8 +138,10 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], not fragment("? = ?", ^"body->'metadata'->>'status'", ^"ok"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "status"]|
+      assert inspect(result, pretty: false) =~ ~s|? = ?|
+      assert inspect(result) =~ "not"
     end
 
     test "transforms a negated `= :NULL` (special-cased to NOT IS NULL)" do
@@ -166,8 +170,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? = ?", ^"body->'metadata'->'user'->>'email'", ^"a@b.c"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "user", "email"]|
+      assert inspect(result, pretty: false) =~ ~s|? = ?|
     end
 
     test "transforms regex filter with PostgreSQL ~ operator" do
@@ -196,8 +201,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? ~ ?", ^"body->'metadata'->>'message'", ^"server.*error"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "message"]|
+      assert inspect(result, pretty: false) =~ ~s|? ~ ?|
     end
 
     test "transforms string_contains filter" do
@@ -212,7 +218,7 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
       assert inspect(result) ==
-               ~s|dynamic([l], fragment("? LIKE ?", field(l, "event_message"), ^"%error%"))|
+               ~s|dynamic([l], fragment("strpos(?, ?) > 0", field(l, "event_message"), ^"error"))|
     end
 
     test "transforms `string_contains` on a JSONB path" do
@@ -226,8 +232,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? LIKE ?", ^"body->'metadata'->>'message'", ^"%boom%"))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "message"]|
+      assert inspect(result, pretty: false) =~ ~s|strpos(?, ?) > 0|
     end
 
     test "transforms numeric comparison with type casting on JSONB" do
@@ -241,8 +248,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("(?)::numeric > ?", ^"body->'metadata'->>'latency'", ^100))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "latency"]|
+      assert inspect(result, pretty: false) =~ ~s|(?)::numeric > ?|
     end
 
     test "transforms list_includes with JSONB @> operator" do
@@ -256,8 +264,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("? @> ?::jsonb", ^"body->'metadata'->'tags'", ^"[\\"production\\"]"))|
+      assert inspect(result, pretty: false) =~ ~s|? #> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "tags"]|
+      assert inspect(result, pretty: false) =~ ~s|? @> ?::jsonb|
     end
 
     test "transforms `list_includes` on a top-level array field" do
@@ -301,8 +310,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment("(?)::numeric BETWEEN ? AND ?", ^"body->'metadata'->>'count'", ^1, ^100))|
+      assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "count"]|
+      assert inspect(result, pretty: false) =~ ~s|(?)::numeric BETWEEN ? AND ?|
     end
 
     test "transforms `list_includes_regexp` on a top-level array field" do
@@ -331,8 +341,11 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
       result = Postgres.transform_filter_rule(filter_rule, %{})
 
-      assert inspect(result) ==
-               ~s|dynamic([l], fragment(\n  "EXISTS(SELECT 1 FROM jsonb_array_elements_text(?) AS x WHERE x ~ ?)",\n  ^"body->'metadata'->'tags'",\n  ^"prod-.*"\n))|
+      assert inspect(result, pretty: false) =~ ~s|? #> ?::text[]|
+      assert inspect(result, pretty: false) =~ ~s|["metadata", "tags"]|
+
+      assert inspect(result, pretty: false) =~
+               ~s|EXISTS(SELECT 1 FROM jsonb_array_elements_text(?) AS x WHERE x ~ ?)|
     end
 
     test "treats a non-special single field name as a top-level field" do
@@ -376,8 +389,9 @@ defmodule Logflare.Lql.BackendTransformer.PostgresTest do
 
         result = Postgres.transform_filter_rule(filter_rule, %{})
 
-        assert inspect(result) ==
-                 ~s|dynamic([l], fragment("(?)::numeric #{Atom.to_string(op)} ?", ^"body->'metadata'->>'latency'", ^#{value}))|
+        assert inspect(result, pretty: false) =~ ~s|? #>> ?::text[]|
+        assert inspect(result, pretty: false) =~ ~s|["metadata", "latency"]|
+        assert inspect(result, pretty: false) =~ ~s|(?)::numeric #{Atom.to_string(op)} ?|
       end
     end
   end

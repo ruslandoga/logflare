@@ -627,7 +627,7 @@ defmodule Logflare.Lql.Parser.Combinators do
   end
 
   def metadata_level_clause do
-    string("metadata.level")
+    choice([string("metadata.level"), string("m.level") |> replace("metadata.level")])
     |> ignore(string(":"))
     |> concat(range_operator(level_strings()))
     |> tag(:metadata_level_clause)

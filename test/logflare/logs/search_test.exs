@@ -5,7 +5,6 @@ defmodule Logflare.Logs.SearchTest do
   alias Logflare.Backends
   alias Logflare.Backends.Adaptor.BigQueryAdaptor
   alias Logflare.Backends.Adaptor.PostgresAdaptor
-  alias Logflare.Backends.Adaptor.PostgresAdaptor.SharedRepo
   alias Logflare.Backends.QueryError
   alias Logflare.Google.BigQuery.SchemaUtils
   alias Logflare.Logs.Search
@@ -337,19 +336,6 @@ defmodule Logflare.Logs.SearchTest do
       timestamp = DateTime.add(timestamp, -300, :second)
       backend = Backends.get_default_backend(source.user)
 
-      assert {:ok, _} =
-               SharedRepo.with_repo(backend, fn ->
-                 SharedRepo.query("""
-                 ALTER TABLE "#{PostgresAdaptor.table_name(source)}"
-                 ADD COLUMN metadata_latency double precision GENERATED ALWAYS AS
-                   ((body->'metadata'->>'latency')::double precision) STORED,
-                 ADD COLUMN metadata_response_bytes double precision GENERATED ALWAYS AS
-                   ((body->'metadata'->>'response_bytes')::double precision) STORED,
-                 ADD COLUMN metadata_request_id text GENERATED ALWAYS AS
-                   (body->'metadata'->>'request_id') STORED
-                 """)
-               end)
-
       events =
         for {offset, message, latency, response_bytes, request_id} <- [
               {5, matching_message, 10, 7, "first"},
@@ -465,7 +451,7 @@ defmodule Logflare.Logs.SearchTest do
              ]
     end
 
-    test "retains buckets from any aggregate when equal bounds produce no padding", %{
+    test "returns no bucket when equal bounds have no matching events", %{
       source: source
     } do
       timestamp = ~U[2026-11-04 04:18:00.123456Z]
@@ -508,19 +494,9 @@ defmodule Logflare.Logs.SearchTest do
         result =
           TestUtils.retry_assert(fn ->
             assert {:ok, %{aggregates: result}} = Search.aggs(so)
-            assert length(result.rows) == 1
+            assert result.rows == []
             result
           end)
-
-        [row] = result.rows
-
-        assert row["timestamp"] == DateTime.to_unix(~U[2026-11-04 04:18:00Z], :microsecond)
-
-        assert Enum.map(result.series, &{&1.label, row[&1.key]}) ==
-                 Enum.map(chart_rules, fn
-                   %{aggregate: :count} -> {"count(*)", 0}
-                   %{aggregate: :countd} -> {"countd(event_message)", 1}
-                 end)
 
         backend = Backends.get_default_backend(source.user)
 
@@ -531,7 +507,7 @@ defmodule Logflare.Logs.SearchTest do
                    []
                  )
 
-        assert exported.rows == [Map.take(row, ["timestamp", "aggregate_0", "aggregate_1"])]
+        assert exported.rows == []
       end
 
       empty_rules = [

@@ -1454,7 +1454,7 @@ defmodule Logflare.Endpoints do
          from_rule <- Rules.get_from_rule(lql_rules),
          {:ok, cte_table_name} <- validate_from_rule_for_sandbox(from_rule, cte_names),
          dialect <- Lql.language_to_dialect(language),
-         {:ok, sql_string} <- Lql.to_sandboxed_sql(lql_param, cte_table_name, dialect) do
+         {:ok, sql_string} <- Lql.Sandboxed.from_rules(lql_rules, cte_table_name, dialect) do
       {:ok, sql_string}
     end
   end

@@ -100,29 +100,48 @@ defmodule Logflare.Lql.BackendTransformer.BigQuery do
     )
   end
 
+  @doc "Bind projected and filtered siblings to the same repeated row."
+  def project_filtered(query, selections, filters) do
+    parent = fn rule -> rule.path |> split_by_dots() |> Enum.drop(-1) end
+    {top_filters, nested_filters} = Enum.split_with(filters, &(parent.(&1) == []))
+    {top_selects, nested_selects} = Enum.split_with(selections, &(parent.(&1) == []))
+
+    base =
+      query
+      |> apply_filter_rules_to_query(top_filters)
+      |> apply_select_rules_to_query(top_selects)
+
+    (nested_filters ++ nested_selects)
+    |> Enum.group_by(parent)
+    |> Enum.reduce(base, fn {_path, [first | _] = group}, query ->
+      {predicates, projections} =
+        Enum.split_with(group, &is_struct(&1, Logflare.Lql.Rules.FilterRule))
+
+      join_type = if predicates == [], do: :left, else: :inner
+      joined = unnest_and_join_nested_columns(query, join_type, first.path)
+      filtered = Enum.reduce(predicates, joined, &where_match_filter_rule(&2, &1))
+
+      Enum.reduce(projections, filtered, fn rule, acc ->
+        field_name = List.last(split_by_dots(rule.path))
+        name = rule.alias || String.replace(rule.path, ".", "_")
+
+        select_merge(acc, [..., t], %{
+          ^name => fragment("? AS ?", field(t, ^field_name), identifier(^name))
+        })
+      end)
+    end)
+  end
+
   @impl true
   def handle_nested_field_access(query, field_path) do
     unnest_and_join_nested_columns(query, :inner, field_path)
   end
 
   @impl true
-  def transform_filter_rule(filter_rule, _transformation_data) do
-    column =
-      filter_rule.path
-      |> split_by_dots()
-      |> List.last()
-
-    if not is_nil(filter_rule.values) and filter_rule.operator == :range do
-      [lvalue, rvalue] = filter_rule.values
-      dynamic([..., n1], fragment("? BETWEEN ? AND ?", field(n1, ^column), ^lvalue, ^rvalue))
-    else
-      dynamic_where_filter_rule(
-        column,
-        filter_rule.operator,
-        filter_rule.value,
-        filter_rule.modifiers
-      )
-    end
+  def transform_filter_rule(rule, _transformation_data) do
+    column = rule.path |> split_by_dots() |> List.last()
+    value = if rule.operator in [:range, :level_range], do: rule.values, else: rule.value
+    dynamic_where_filter_rule(column, rule.operator, value, rule.modifiers)
   end
 
   @doc """
@@ -513,17 +532,7 @@ defmodule Logflare.Lql.BackendTransformer.BigQuery do
           rule :: map()
         ) :: Query.t()
   defp where_match_filter_rule(query, rule) do
-    column =
-      rule.path
-      |> split_by_dots()
-      |> List.last()
-
-    if not is_nil(rule.values) and rule.operator == :range do
-      [lvalue, rvalue] = rule.values
-      where(query, [..., n1], fragment("? BETWEEN ? AND ?", field(n1, ^column), ^lvalue, ^rvalue))
-    else
-      where(query, ^dynamic_where_filter_rule(column, rule.operator, rule.value, rule.modifiers))
-    end
+    where(query, ^transform_filter_rule(rule, %{}))
   end
 
   @spec dynamic_where_filter_rule(
@@ -535,6 +544,14 @@ defmodule Logflare.Lql.BackendTransformer.BigQuery do
   defp dynamic_where_filter_rule(column, operator, value, modifiers) do
     clause =
       case operator do
+        :range ->
+          [left, right] = value
+          field = dynamic([..., n1], field(n1, ^column))
+          dynamic(fragment("? BETWEEN ? AND ?", ^field, ^left, ^right))
+
+        :level_range ->
+          Logflare.Lql.BackendTransformer.any_level(dynamic([..., n1], field(n1, ^column)), value)
+
         :> ->
           dynamic([..., n1], field(n1, ^column) > ^value)
 

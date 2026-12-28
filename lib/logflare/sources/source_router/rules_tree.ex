@@ -114,6 +114,9 @@ defmodule Logflare.Sources.SourceRouter.RulesTree do
       nil ->
         false
 
+      :level_range ->
+        le_value in expected
+
       :range ->
         {lvalue, rvalue} = expected
         le_value >= lvalue and le_value <= rvalue
@@ -245,6 +248,9 @@ defmodule Logflare.Sources.SourceRouter.RulesTree do
   defp to_operator(%FilterRule{modifiers: %{negate: true}} = rule) do
     {:not, to_operator(%{rule | modifiers: %{rule.modifiers | negate: false}})}
   end
+
+  defp to_operator(%FilterRule{operator: :level_range, values: levels}),
+    do: {:level_range, levels}
 
   defp to_operator(%FilterRule{operator: :range, values: [l_val, r_val]}) do
     {:range, {l_val, r_val}}

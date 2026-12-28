@@ -99,25 +99,9 @@ defmodule Logflare.Lql.BackendTransformer.ClickHouse do
   end
 
   @impl true
-  def transform_filter_rule(
-        %{operator: :range, values: [lvalue, rvalue], path: path},
-        _transformation_data
-      ) do
-    field = coerced_field_expr(path, :range, lvalue)
-
-    dynamic(
-      [l],
-      fragment("? BETWEEN ? AND ?", ^field, ^lvalue, ^rvalue)
-    )
-  end
-
-  def transform_filter_rule(filter_rule, _transformation_data) do
-    dynamic_where_filter_rule(
-      filter_rule.path,
-      filter_rule.operator,
-      filter_rule.value,
-      filter_rule.modifiers
-    )
+  def transform_filter_rule(rule, _transformation_data) do
+    value = if rule.operator in [:range, :level_range], do: rule.values, else: rule.value
+    dynamic_where_filter_rule(rule.path, rule.operator, value, rule.modifiers)
   end
 
   @doc """
@@ -464,17 +448,8 @@ defmodule Logflare.Lql.BackendTransformer.ClickHouse do
           query :: Query.t(),
           rule :: map()
         ) :: Query.t()
-  defp where_match_filter_rule(query, %{operator: :range, values: [lvalue, rvalue], path: path}) do
-    field = coerced_field_expr(path, :range, lvalue)
-    clause = dynamic([l], fragment("? BETWEEN ? AND ?", ^field, ^lvalue, ^rvalue))
-    where(query, ^clause)
-  end
-
   defp where_match_filter_rule(query, rule) do
-    where(
-      query,
-      ^dynamic_where_filter_rule(rule.path, rule.operator, rule.value, rule.modifiers)
-    )
+    where(query, ^transform_filter_rule(rule, %{}))
   end
 
   @spec dynamic_where_filter_rule(
@@ -484,10 +459,18 @@ defmodule Logflare.Lql.BackendTransformer.ClickHouse do
           modifiers :: map()
         ) :: Query.dynamic_expr()
   defp dynamic_where_filter_rule(field_path, operator, value, modifiers) do
-    field = coerced_field_expr(field_path, operator, value)
+    scalar = if operator == :range, do: hd(value), else: value
+    field = coerced_field_expr(field_path, operator, scalar)
 
     clause =
       case operator do
+        :range ->
+          [left, right] = value
+          dynamic(fragment("? BETWEEN ? AND ?", ^field, ^left, ^right))
+
+        :level_range ->
+          Logflare.Lql.BackendTransformer.any_level(field, value)
+
         :> ->
           dynamic([l], ^field > ^value)
 
