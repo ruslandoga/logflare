@@ -343,7 +343,10 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       handle,
       state.queue_mod,
       state.queue_url,
-      {state.storage_mod, state.bucket, file_key}
+      case file_key do
+        {:partial, key, report} -> {:partial, {state.storage_mod, state.bucket, key}, report}
+        key -> {state.storage_mod, state.bucket, key}
+      end
     )
 
     SpoolAck.bump(handle, length(segments))
@@ -590,8 +593,8 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
     case Jason.decode(body) do
       {:ok, %{"file_key" => file_key}} when is_binary(file_key) ->
         case download_and_parse(bucket, file_key, storage_mod) do
-          {:ok, segments} ->
-            {:ok, handle, segments, file_key}
+          {:ok, segments, object_key} ->
+            {:ok, handle, segments, object_key}
 
           {:error, :not_found} ->
             Logger.debug(
@@ -638,10 +641,10 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       %{
         bytes:
           if(match?({:ok, _}, download_result), do: byte_size(elem(download_result, 1)), else: 0),
-        segment_count: if(match?({:ok, _}, result), do: length(elem(result, 1)), else: 0),
+        segment_count: if(match?({:ok, _, _}, result), do: length(elem(result, 1)), else: 0),
         duration: duration
       },
-      %{result: if(match?({:ok, _}, result), do: :ok, else: :error)}
+      %{result: if(match?({:ok, _, _}, result), do: :ok, else: :error)}
     )
 
     result
@@ -660,10 +663,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
           %{}
         )
 
-        case Encoder.decode_segments(decompressed) do
-          {[], _valid, _rest} -> {:error, {:decode_failed, :not_framed}}
-          {segments, _valid, _rest} -> {:ok, segments}
-        end
+        Encoder.decode_for_delivery(decompressed, file_key)
 
       version ->
         {:error, {:unsupported_version, version}}

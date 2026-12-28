@@ -30,10 +30,13 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   periodic sweep (`sweep_stale/1`) reclaims any row older than
   `@stale_after_ms`. Set `SPOOL_ACK_STALE=true` (or
   `config :logflare, #{inspect(__MODULE__)}, ack_stale: true`) to also ack
-  those rows instead of just discarding them — on by default.
+  those rows. The default leaves unfinished work eligible for redelivery.
+  A partially decoded object stays in storage even on a successful prefix ack.
   """
 
   use GenServer
+
+  require Logger
 
   import Logflare.Utils.Guards, only: [is_pos_integer: 1]
 
@@ -49,12 +52,13 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   @nack_concurrency 16
   @nack_timeout_ms 5_000
 
+  @type object_ref :: Storage.object() | {:partial, Storage.object(), map()} | nil
   @type entry :: %{
           count: integer(),
           queue_mod: module(),
           queue_url: String.t(),
           registered_at: integer(),
-          object: Storage.object() | nil
+          object: object_ref()
         }
 
   @spec start_link(keyword()) :: GenServer.on_start()
@@ -74,7 +78,7 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   once, when `handle` is first obtained — before anything can legitimately
   call `bump/2` or `ack/2` for it.
   """
-  @spec register(term(), module(), String.t(), Storage.object() | nil) :: :ok
+  @spec register(term(), module(), String.t(), object_ref()) :: :ok
   def register(handle, queue_mod, queue_url, object \\ nil) when not is_nil(handle) do
     :ets.insert(
       @table,
@@ -213,7 +217,10 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   defp perform_ack(handle) do
     case :ets.take(@table, handle) do
       [{^handle, _count, queue_mod, queue_url, _registered_at, object}] ->
-        GenServer.cast(__MODULE__, {:perform_ack, queue_mod, queue_url, handle, object})
+        GenServer.cast(
+          __MODULE__,
+          {:perform_ack, queue_mod, queue_url, handle, object, :events_processed}
+        )
 
       [] ->
         :ok
@@ -224,11 +231,11 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   def handle_call(:flush, _from, state), do: {:reply, :ok, state}
 
   @impl GenServer
-  def handle_cast({:perform_ack, queue_mod, queue_url, handle, object}, state) do
+  def handle_cast({:perform_ack, queue_mod, queue_url, handle, object, reason}, state) do
     result = queue_mod.ack(queue_url, handle)
 
     :telemetry.execute([:logflare, :backends, :spool, :queue, :ack], %{}, %{
-      reason: :events_processed,
+      reason: reason,
       result: if(result == :ok, do: :ok, else: :error)
     })
 
@@ -278,7 +285,11 @@ defmodule Logflare.Backends.Spool.SpoolAck do
     case :ets.take(@table, handle) do
       [{^handle, _count, queue_mod, queue_url, _registered_at, _object}] ->
         if ack_stale?(),
-          do: GenServer.cast(__MODULE__, {:perform_ack, queue_mod, queue_url, handle, nil})
+          do:
+            GenServer.cast(
+              __MODULE__,
+              {:perform_ack, queue_mod, queue_url, handle, nil, :stale_expired}
+            )
 
         true
 
@@ -288,6 +299,19 @@ defmodule Logflare.Backends.Spool.SpoolAck do
   end
 
   defp delete_object(nil), do: :ok
+
+  defp delete_object({:partial, {_storage, bucket, key}, report}) do
+    Logger.error(
+      "Retaining partially decoded spool object #{bucket}/#{key} after prefix completion " <>
+        inspect(report)
+    )
+
+    :telemetry.execute(
+      [:logflare, :backends, :spool, :retained_partial],
+      report,
+      %{bucket: bucket, key: key}
+    )
+  end
 
   defp delete_object({_storage_mod, _bucket, _key} = object) do
     if delete_on_ack?(), do: ObjectDeleter.enqueue(object)

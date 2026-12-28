@@ -66,6 +66,21 @@ defmodule Logflare.Backends.Spool.Encoder do
     {Enum.map(segments, &strip_event_count/1), valid, rest}
   end
 
+  @doc "Keeps the first unread byte offset in decompressed WAL coordinates."
+  def decode_for_delivery(file_body, key) do
+    case decode_segments(file_body) do
+      {[], _, _} ->
+        {:error, {:decode_failed, :not_framed}}
+
+      {segments, _, ""} ->
+        {:ok, segments, key}
+
+      {segments, valid, rest} ->
+        report = %{segments: length(segments), valid_bytes: valid, unread_bytes: byte_size(rest)}
+        {:ok, segments, {:partial, key, report}}
+    end
+  end
+
   @doc """
   Total event count across every segment in a raw (still-headered) spool
   file body — reads each segment's header only, never decodes `etf`.
