@@ -462,6 +462,20 @@ cond do
            filter_nil_kv_pairs.(
              clickhouse_backend_config ++
                [
+                 max_event_age_hours:
+                   case System.get_env("CLICKHOUSE_BACKEND_MAX_EVENT_AGE_HOURS") do
+                     nil ->
+                       nil
+
+                     value ->
+                       case Integer.parse(value) do
+                         {hours, ""} when hours >= 0 ->
+                           hours
+
+                         _ ->
+                           raise "CLICKHOUSE_BACKEND_MAX_EVENT_AGE_HOURS must be a nonnegative integer"
+                       end
+                   end,
                  read_pool_size:
                    case System.get_env("CLICKHOUSE_BACKEND_POOL_SIZE") do
                      nil -> nil
