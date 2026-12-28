@@ -633,8 +633,18 @@ if System.get_env("LOGFLARE_OTEL_ENDPOINT") do
       |> filter_nil_kv_pairs.()
 end
 
+# All nodes must agree on the names used for both cache lookup and invalidation.
+endpoint_cache_partitions =
+  case Env.get_integer("LOGFLARE_ENDPOINT_CACHE_PARTITIONS") do
+    nil -> System.schedulers_online()
+    n when n in 1..1024 -> n
+    _ -> raise ArgumentError, "LOGFLARE_ENDPOINT_CACHE_PARTITIONS must be between 1 and 1024"
+  end
+
+config :logflare, :endpoint_cache_partitions, endpoint_cache_partitions
+
 syn_endpoints_partitions =
-  for n <- 0..System.schedulers_online(), do: "endpoints_#{n}" |> String.to_atom()
+  for n <- 0..(endpoint_cache_partitions - 1), do: "endpoints_#{n}" |> String.to_atom()
 
 config :syn,
   scopes: [:core, :ui, :endpoint_isolated_results] ++ syn_endpoints_partitions,
