@@ -10,10 +10,7 @@ defmodule Logflare.Alerting do
   alias Logflare.Alerting.AlertQuery
   alias Logflare.Alerting.AlertWorker
   alias Logflare.Backends
-  alias Logflare.Backends.Adaptor
   alias Logflare.Backends.Adaptor.BigQueryAdaptor
-  alias Logflare.Backends.Adaptor.SlackAdaptor
-  alias Logflare.Backends.Adaptor.WebhookAdaptor
   alias Logflare.Backends.Adaptor.QueryResult
   alias Logflare.Cluster
   alias Logflare.Endpoints
@@ -235,6 +232,8 @@ defmodule Logflare.Alerting do
   @spec schedule_alert(AlertQuery.t()) :: :ok
   def schedule_alert(%AlertQuery{enabled: false}), do: :ok
 
+  def schedule_alert(%AlertQuery{language: language}) when language != :bq_sql, do: :ok
+
   def schedule_alert(%AlertQuery{} = alert_query) do
     case CronParser.parse(alert_query.cron) do
       {:ok, cron_expr} ->
@@ -246,7 +245,12 @@ defmodule Logflare.Alerting do
         |> Enum.each(fn run_date ->
           scheduled_at = DateTime.from_naive!(run_date, "Etc/UTC")
 
-          %{alert_query_id: alert_query.id, scheduled_at: DateTime.to_iso8601(scheduled_at)}
+          %{
+            alert_query_id: alert_query.id,
+            trigger: "schedule",
+            cron: alert_query.cron,
+            scheduled_at: DateTime.to_iso8601(scheduled_at)
+          }
           |> AlertWorker.new(scheduled_at: scheduled_at)
           |> Oban.insert()
         end)
@@ -287,6 +291,9 @@ defmodule Logflare.Alerting do
     end
   end
 
+  def run_alert(%AlertQuery{enabled: false}, :scheduled),
+    do: {:ok, %{fired: false, skipped: "disabled"}}
+
   def run_alert(%AlertQuery{} = alert_query, :scheduled) do
     cluster_size = Cluster.Utils.actual_cluster_size()
 
@@ -300,34 +307,28 @@ defmodule Logflare.Alerting do
     end
   end
 
+  def run_job(id, args) do
+    case get_alert_query_by(id: id) do
+      nil ->
+        {:error, :not_found}
+
+      current ->
+        case Logflare.Alerting.RunPolicy.decision(current, args) do
+          :manual -> run_alert(current)
+          :scheduled -> run_alert(current, :scheduled)
+          {:skip, reason} -> {:ok, %{fired: false, skipped: reason}}
+        end
+    end
+  end
+
   @spec run_alert(AlertQuery.t()) :: {:ok, map()} | {:error, :no_results} | {:error, any()}
   def run_alert(%AlertQuery{} = alert_query) do
     alert_query = alert_query |> preload_alert_query()
 
     case execute_alert_query(alert_query) do
       {:ok, %QueryResult{rows: [_ | _] = results} = result} ->
-        if alert_query.webhook_notification_url do
-          send_webhook_notification(alert_query, results)
-        end
-
-        if alert_query.slack_hook_url do
-          send_slack_notification!(alert_query, results)
-        end
-
-        for %{enabled: true} = backend <- alert_query.backends do
-          adaptor_mod = Adaptor.get_adaptor(backend)
-          adaptor_mod.send_alert(backend, alert_query, results)
-
-          OpenTelemetry.Tracer.add_event(
-            "alerting.run_alert.#{backend.type}.notification_sent",
-            %{
-              "alert.backend.id" => backend.id,
-              "alert.backend.type" => backend.type
-            }
-          )
-        end
-
-        {:ok, result |> Map.from_struct() |> Map.put(:fired, true)}
+        deliveries = Logflare.Alerting.RunPolicy.deliver(alert_query, results)
+        {:ok, result |> Map.from_struct() |> Map.merge(%{fired: true, deliveries: deliveries})}
 
       {:ok, %QueryResult{rows: rows} = result} when rows == [] or rows == nil ->
         {:ok, result |> Map.from_struct() |> Map.put(:fired, false)}
@@ -337,36 +338,16 @@ defmodule Logflare.Alerting do
     end
   end
 
-  defp send_webhook_notification(alert_query, results) do
-    WebhookAdaptor.Client.send(
-      url: alert_query.webhook_notification_url,
-      body: %{
-        "result" => results
-      }
-    )
-
-    OpenTelemetry.Tracer.add_event("alerting.run_alert.webhook_notification_sent", %{})
-  end
-
-  defp send_slack_notification!(alert_query, results) do
-    {:ok, res} = SlackAdaptor.send_message(alert_query, results)
-
-    if res.status != 200 do
-      Logger.warning(
-        "SlackAdaptor send_message failed with #{res.status} : #{inspect(res.body)}",
-        error_string: inspect(res)
-      )
-    end
-
-    OpenTelemetry.Tracer.add_event("alerting.run_alert.slack_notification_sent", %{})
-  end
-
   @doc """
   Inserts an immediate AlertWorker job for manual triggering.
   """
   @spec trigger_alert_now(AlertQuery.t()) :: {:ok, Oban.Job.t()} | {:error, Oban.Job.changeset()}
   def trigger_alert_now(%AlertQuery{id: alert_query_id}) do
-    %{alert_query_id: alert_query_id, scheduled_at: DateTime.to_iso8601(DateTime.utc_now())}
+    %{
+      alert_query_id: alert_query_id,
+      trigger: "manual",
+      scheduled_at: DateTime.to_iso8601(DateTime.utc_now())
+    }
     |> AlertWorker.new()
     |> Oban.insert()
   end

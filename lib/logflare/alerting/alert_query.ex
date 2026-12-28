@@ -63,13 +63,14 @@ defmodule Logflare.Alerting.AlertQuery do
     ])
     |> ManagedBy.cast_and_validate(attrs)
     |> validate_required([:name, :query, :cron, :language])
+    |> validate_enabled_language()
     |> validate_change(:cron, fn :cron, cron ->
       with {:ok, expr} <- CronParser.parse(cron),
-           [first, second] <- Scheduler.get_next_run_dates(expr) |> Enum.take(2),
-           true <- NaiveDateTime.diff(first, second, :minute) <= -5 do
+           true <- Logflare.Alerting.RunPolicy.spaced?(expr),
+           [_, _] <- Scheduler.get_next_run_dates(expr) |> Enum.take(2) do
         []
       else
-        [] -> [cron: "not enough run dates"]
+        dates when is_list(dates) -> [cron: "not enough run dates"]
         false -> [cron: "can only trigger up to 5 minute intervals"]
         {:error, msg} -> [cron: msg]
       end
@@ -79,5 +80,13 @@ defmodule Logflare.Alerting.AlertQuery do
     # we implement the same columns for now,
     # can consider migrating to separate table in future.
     |> EndpointQuery.update_source_mapping()
+  end
+
+  defp validate_enabled_language(changeset) do
+    if get_field(changeset, :enabled) == true and get_field(changeset, :language) != :bq_sql do
+      add_error(changeset, :language, "Only BigQuery SQL alerts can run")
+    else
+      changeset
+    end
   end
 end
