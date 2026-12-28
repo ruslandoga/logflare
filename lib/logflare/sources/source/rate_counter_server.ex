@@ -305,7 +305,6 @@ defmodule Logflare.Sources.Source.RateCounterServer do
       Counters.create(source_id)
     end
 
-    Counters.increment(source_id, 0)
     Counters.increment_bq_count(source_id, log_count)
   end
 end
