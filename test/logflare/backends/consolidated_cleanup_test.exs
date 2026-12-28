@@ -10,7 +10,13 @@ defmodule Logflare.Backends.ConsolidatedCleanupTest do
   setup :verify_on_exit!
 
   test "cleanup stops only the pipeline it saw at the start of the check" do
-    id = System.unique_integer([:positive])
+    # Other tests can leave pipelines on this shared supervisor. Include
+    # them in the desired set so cleanup only visits our own child.
+    existing =
+      for {id, _} <- ConsolidatedSup.list_pipelines(),
+          do: %Backends.Backend{id: id, type: :clickhouse}
+
+    id = Enum.max([0 | Enum.map(existing, & &1.id)]) + 1
     supervisor = ConsolidatedSup.DynamicSupervisor
     name = Backends.via_backend(id, __MODULE__)
     child = %{id: id, start: {Agent, :start_link, [fn -> :ok end, [name: name]]}}
@@ -21,7 +27,8 @@ defmodule Logflare.Backends.ConsolidatedCleanupTest do
       :persistent_term.erase({ConsolidatedSupWorker, :ready?})
     end)
 
-    stub(Backends, :list_backends, fn _ -> [] end)
+    stub(Backends, :list_backends, fn _ -> existing end)
+    stub(Backends.Adaptor, :consolidated_ingest?, fn _ -> true end)
     stub(SingleTenant, :get_default_clickhouse_backend, fn -> nil end)
 
     expect(Backends.Cache, :get_backend, fn ^id ->
