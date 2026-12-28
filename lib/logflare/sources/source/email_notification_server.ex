@@ -19,26 +19,23 @@ defmodule Logflare.Sources.Source.EmailNotificationServer do
     source = Keyword.get(args, :source)
     check_rate(source.notifications_every)
 
-    {:ok, current_inserts} = Counters.get_inserts(source.token)
-
     {:ok,
      %{
        notifications_every: source.notifications_every,
        source_token: source.token,
-       inserts_since_boot: current_inserts
+       insert_snapshot: Counters.insert_snapshot(source.token)
      }}
   end
 
   def handle_info(:check_rate, state) do
-    {:ok, current_inserts} = Counters.get_inserts(state.source_token)
-    rate = current_inserts - state.inserts_since_boot
+    {rate, snapshot} = Counters.inserts_since(state.source_token, state.insert_snapshot)
 
     check_rate(state.notifications_every)
 
     if rate > 0 do
       source = Sources.Cache.get_by_id(state.source_token)
       deliver_notifications(source, rate)
-      {:noreply, %{state | inserts_since_boot: current_inserts}}
+      {:noreply, %{state | insert_snapshot: snapshot}}
     else
       {:noreply, state}
     end

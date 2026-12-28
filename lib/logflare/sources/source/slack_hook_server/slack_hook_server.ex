@@ -30,20 +30,17 @@ defmodule Logflare.Sources.Source.SlackHookServer do
     source = Keyword.get(args, :source)
     check_rate(source.notifications_every)
 
-    {:ok, current_inserts} = Counters.get_inserts(source.token)
-
     {:ok,
      %{
        source_id: source.id,
        source_token: source.token,
        notifications_every: source.notifications_every,
-       inserts_since_boot: current_inserts
+       insert_snapshot: Counters.insert_snapshot(source.token)
      }}
   end
 
   def handle_info(:check_rate, state) do
-    {:ok, current_inserts} = Counters.get_inserts(state.source_token)
-    new_count = current_inserts - state.inserts_since_boot
+    {new_count, snapshot} = Counters.inserts_since(state.source_token, state.insert_snapshot)
 
     state =
       with source when source != nil <- Sources.Cache.get_by_id(state.source_token),
@@ -54,7 +51,7 @@ defmodule Logflare.Sources.Source.SlackHookServer do
         SlackAdaptor.send_message(source, events, new_count)
         |> handle_response(source)
 
-        %{state | inserts_since_boot: current_inserts}
+        %{state | insert_snapshot: snapshot}
       else
         _ -> state
       end

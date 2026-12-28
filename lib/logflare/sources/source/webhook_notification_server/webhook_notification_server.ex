@@ -25,19 +25,16 @@ defmodule Logflare.Sources.Source.WebhookNotificationServer do
     source = Keyword.get(args, :source)
     check_rate(source.notifications_every)
 
-    {:ok, current_inserts} = Counters.get_inserts(source.token)
-
     {:ok,
      %{
-       inserts_since_boot: current_inserts,
+       insert_snapshot: Counters.insert_snapshot(source.token),
        notifications_every: source.notifications_every,
        source_token: source.token
      }}
   end
 
   def handle_info(:check_rate, state) do
-    {:ok, current_inserts} = Counters.get_inserts(state.source_token)
-    rate = current_inserts - state.inserts_since_boot
+    {rate, snapshot} = Counters.inserts_since(state.source_token, state.insert_snapshot)
     source = Sources.Cache.get_source_by_token(state.source_token)
 
     case rate > 0 do
@@ -49,7 +46,7 @@ defmodule Logflare.Sources.Source.WebhookNotificationServer do
         end
 
         check_rate(state.notifications_every)
-        {:noreply, %{state | inserts_since_boot: current_inserts}, :hibernate}
+        {:noreply, %{state | insert_snapshot: snapshot}, :hibernate}
 
       false ->
         check_rate(state.notifications_every)
