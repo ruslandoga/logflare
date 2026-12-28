@@ -25,11 +25,13 @@ defmodule Logflare.Logs.SearchQueryExecutor do
   @impl true
   def init(args) do
     source = Keyword.get(args, :source)
+    caller = Keyword.fetch!(args, :caller)
     Logger.debug("SearchQueryExecutor #{source.token} is being initialized...")
 
     {:ok,
      %{
-       caller: Keyword.get(args, :caller),
+       caller: caller,
+       caller_ref: Process.monitor(caller),
        source_token: source.token,
        user_id: source.user_id,
        source_id: source.id,
@@ -174,6 +176,11 @@ defmodule Logflare.Logs.SearchQueryExecutor do
     else
       {:noreply, state}
     end
+  end
+
+  # A link alone leaves us alive when the caller exits normally.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{caller_ref: ref} = state) do
+    {:stop, :shutdown, state}
   end
 
   # handles task shutdown messages
