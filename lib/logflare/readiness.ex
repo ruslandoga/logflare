@@ -8,10 +8,8 @@ defmodule Logflare.Readiness do
   node ready again.
 
   It also latches whether the node has passed its full health check, database
-  included, at least once. `/health` runs the full check until then and checks
-  only node-local liveness afterwards, so a load balancer with a single health
-  check gates a booting node on the database without dropping a running node
-  when the database is slow.
+  included, at least once. Both health endpoints share this state. Once either
+  passes, both use local checks. Readiness also gates admission during shutdown.
   """
 
   @key {__MODULE__, :state}
@@ -61,6 +59,11 @@ defmodule Logflare.Readiness do
       nil -> :ok
       state -> :atomics.put(state, @lifecycle, @draining)
     end
+  end
+
+  @doc "Select the shared startup or running checks for both health endpoints."
+  def check_mode do
+    if startup_checks_passed?(), do: :liveness, else: :full
   end
 
   @spec startup_checks_passed?() :: boolean()

@@ -381,9 +381,6 @@ defmodule LogflareWeb.HealthCheckControllerTest do
     setup do
       start_supervised!(Source.Supervisor)
 
-      SingleTenant
-      |> stub(:supabase_mode_source_schemas_updated?, fn -> true end)
-
       :ok
     end
 
@@ -452,10 +449,34 @@ defmodule LogflareWeb.HealthCheckControllerTest do
     setup do
       start_supervised!(Source.Supervisor)
 
-      SingleTenant
-      |> stub(:supabase_mode_source_schemas_updated?, fn -> true end)
+      stub(Logflare.SourceSchemas.Cache, :get_source_schema_by, fn _ ->
+        %{bigquery_schema: %{fields: [:id, :timestamp, :message, :metadata]}}
+      end)
 
       :ok
+    end
+
+    test "BigQuery waits for the last seeded schema and ignores custom sources", %{conn: conn} do
+      {:ok, seeded} = SingleTenant.create_supabase_sources()
+      {:ok, _} = SingleTenant.create_supabase_endpoints()
+      user = SingleTenant.get_default_user()
+      {:ok, custom} = Logflare.Sources.create_source(%{name: "custom"}, user)
+      last = List.last(seeded)
+      schema = %{bigquery_schema: %{fields: [:id, :timestamp, :message, :metadata]}}
+
+      stub(Logflare.SourceSchemas.Cache, :get_source_schema_by, fn [source_id: id] ->
+        if id not in [last.id, custom.id], do: schema
+      end)
+
+      assert %{"status" => "coming_up"} = conn |> get("/health") |> json_response(503)
+      refute Readiness.startup_checks_passed?()
+
+      stub(Logflare.SourceSchemas.Cache, :get_source_schema_by, fn [source_id: id] ->
+        if id != custom.id, do: schema
+      end)
+
+      assert %{"status" => "ok"} = conn |> get("/health") |> json_response(200)
+      assert Readiness.startup_checks_passed?()
     end
 
     test "successful seeding latches health and skips database-dependent seed checks", %{

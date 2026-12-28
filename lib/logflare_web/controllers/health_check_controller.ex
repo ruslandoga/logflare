@@ -21,7 +21,7 @@ defmodule LogflareWeb.HealthCheckController do
   """
   def ready(conn, _params) do
     if Readiness.ready?() and Backends.spool_readiness_ok?() do
-      respond(conn, startup_mode())
+      respond(conn, Readiness.check_mode())
     else
       response = JSON.encode!(%{status: :not_ready})
 
@@ -38,11 +38,7 @@ defmodule LogflareWeb.HealthCheckController do
   dropping or recreating a running node when the database is slow.
   """
   def check(conn, _params) do
-    respond(conn, startup_mode())
-  end
-
-  defp startup_mode do
-    if Readiness.startup_checks_passed?(), do: :liveness, else: :full
+    respond(conn, Readiness.check_mode())
   end
 
   defp respond(conn, mode) do
