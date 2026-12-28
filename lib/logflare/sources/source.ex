@@ -392,33 +392,41 @@ defmodule Logflare.Sources.Source do
 
   defp reserved_drop_field_heads(_config), do: []
 
+  # A hydrated retention_days can be the plan default. Only submitted keys change the override.
   defp put_source_ttl_change(changeset) do
-    value = get_field(changeset, :retention_days)
-    put_change(changeset, :bigquery_table_ttl, value)
+    case changeset.params do
+      %{"retention_days" => _, "bigquery_table_ttl" => _} ->
+        if get_field(changeset, :retention_days) == get_field(changeset, :bigquery_table_ttl) do
+          changeset
+        else
+          add_error(changeset, :retention_days, "must match bigquery_table_ttl")
+        end
+
+      %{"retention_days" => _} ->
+        put_change(changeset, :bigquery_table_ttl, get_field(changeset, :retention_days))
+
+      %{"bigquery_table_ttl" => _} ->
+        put_change(changeset, :retention_days, get_field(changeset, :bigquery_table_ttl))
+
+      _ ->
+        changeset
+    end
   end
 
+  def validate_source_ttl(changeset, %{user_id: nil}), do: changeset
+
   def validate_source_ttl(changeset, source) do
-    if source.user_id do
+    validate_change(changeset, :bigquery_table_ttl, fn :bigquery_table_ttl, ttl ->
       user = Users.get(source.user_id)
-      plan = Billing.get_plan_by_user(user)
 
-      validate_change(changeset, :retention_days, fn :retention_days, ttl ->
+      if user.bigquery_project_id == GCPConfig.default_project_id() do
+        plan = Billing.get_plan_by_user(user)
         days = round(plan.limit_source_ttl / :timer.hours(24))
-
-        cond do
-          user.bigquery_project_id != GCPConfig.default_project_id() ->
-            []
-
-          ttl > days ->
-            [retention_days: "ttl is over your plan limit"]
-
-          true ->
-            []
-        end
-      end)
-    else
-      changeset
-    end
+        if ttl > days, do: [retention_days: "ttl is over your plan limit"], else: []
+      else
+        []
+      end
+    end)
   end
 
   defp normalize_and_validate_labels(%_{changes: changes} = changeset)

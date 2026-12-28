@@ -237,11 +237,21 @@ defmodule LogflareWeb.OpenApiSchemas do
       service_name: %Schema{type: :string, nullable: true},
       favorite: %Schema{type: :boolean},
       webhook_notification_url: %Schema{type: :string, nullable: true},
-      bigquery_table_ttl: %Schema{type: :integer, nullable: true},
+      bigquery_table_ttl: %Schema{
+        type: :integer,
+        nullable: true,
+        description:
+          "Legacy name for retention_days. If you send both fields, their values must match."
+      },
       slack_hook_url: %Schema{type: :string, nullable: true},
       custom_event_message_keys: %Schema{type: :string, nullable: true},
       notifications: Notification,
-      retention_days: %Schema{type: :integer, nullable: true},
+      retention_days: %Schema{
+        type: :integer,
+        nullable: true,
+        description:
+          "BigQuery retention in days. Send null to use the default. Omit both retention fields on update to keep the saved setting."
+      },
       transform_copy_fields: %Schema{type: :string, nullable: true},
       transform_key_values: %Schema{type: :string, nullable: true},
       transform_drop_fields: %Schema{type: :string, nullable: true},
