@@ -511,7 +511,8 @@ defmodule LogflareWeb.DashboardLiveTest do
       assert view |> element("li[id=source-#{source.token}] [data-title^=Pipelines]") |> render =~
                "0"
 
-      assert view |> element("li[id=source-#{source.token}]") |> render =~ "ttl: 3 days"
+      assert view |> element("li[id=source-#{source.token}]") |> render =~
+               "BigQuery retention · 3 days (default)"
     end
 
     test "updates source metrics", %{conn: conn, source: source, user: user} do

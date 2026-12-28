@@ -25,7 +25,9 @@ Due to this streaming requirement, BYOB GCP projects **must have billing enabled
 
 All tables are partitioned by the **timestamp** field, and are partitioned by **day**. This means that all queries across the BigQuery table must have a filter over the timestamp field.
 
-Backend Time-To-Live (TTL) is the source setting which configures a BigQuery table's partition expiry. This setting can be configured through Source > Edit > Backend TTL.
+Open **Source > Edit > BigQuery retention** to see the number of days saved for the default table. If the source has no saved value, Logflare shows the plan default.
+
+Choose **Check partition expiration in BigQuery** to read the current table setting in a new tab. If BigQuery reports no partition expiration, other policies can still delete data. This check leaves the table unchanged and covers only the default BigQuery destination.
 
 For metered plan users, if the TTL is not set, the BigQuery table will default to **7 days**.
 

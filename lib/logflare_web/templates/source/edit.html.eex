@@ -319,22 +319,34 @@
   <% end %>
   <hr/>
 
-  <%= section_header("Backend TTL") %>
-  <%= if @conn.assigns.user.billing_enabled do %>
-    <p>Set how long to keep data in your backend.</p>
-    <%= form_for @changeset, Routes.source_path(@conn, :update, @source), fn e -> %>
-    <div class="form-group">
-      <%= text_input e, :retention_days, placeholder: "3", class: "form-control form-control-margin" %>
-      <%= error_tag e, :retention_days %>
-      <small class="form-text text-muted">
-        Days to keep data.
-      </small>
-    </div>
-    <%= submit "Update backend settings", class: "btn btn-primary form-button" %>
-    <% end %>
-  <% else %>
-    <p>Add a Google Cloud Platform project ID to get started!</p>
-    <%= link "Setup custom backend", to: Routes.user_path(@conn, :edit) <> "#bigquery-backend", class: "btn btn-primary form-button", role: "button" %>
+  <%= if Logflare.Backends.bigquery_default_backend?() do %>
+    <section id="backend-ttl">
+      <%= section_header("BigQuery retention") %>
+      <p><%= LogflareWeb.Helpers.SourceRetention.setting(@source) %></p>
+      <p>This setting applies only to the default BigQuery table. Other destinations have their own retention policies.</p>
+      <%= if expiration = assigns[:bigquery_expiration] do %>
+        <p><%= expiration %></p>
+      <% end %>
+      <p>
+        <%= link "Check partition expiration in BigQuery",
+          to: (Routes.source_path(@conn, :edit, @source, check_retention: true) |> Utils.with_team_param(@team)) <> "#bigquery-retention",
+          target: "_blank", rel: "noopener" %>
+      </p>
+      <%= if @conn.assigns.user.billing_enabled do %>
+        <%= form_for @changeset, Routes.source_path(@conn, :update, @source), fn e -> %>
+          <div class="form-group">
+            <%= label e, :retention_days, "BigQuery retention (days)" %>
+            <%= text_input e, :retention_days, placeholder: default_source_retention_days(@plan), class: "form-control form-control-margin" %>
+            <%= error_tag e, :retention_days %>
+            <%= error_tag e, :bigquery_table_ttl %>
+          </div>
+          <%= submit "Update BigQuery retention", class: "btn btn-primary form-button" %>
+        <% end %>
+      <% else %>
+        <p>Add a Google Cloud Platform project ID to get started!</p>
+        <%= link "Setup custom backend", to: Routes.user_path(@conn, :edit) <> "#bigquery-backend", class: "btn btn-primary form-button", role: "button" %>
+      <% end %>
+    </section>
   <% end %>
 
   <%= section_header("Backend Clustering") %>

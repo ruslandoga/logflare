@@ -35,9 +35,7 @@ When you first create a source, it uses default settings that **may not be suita
 
 #### Backend TTL (Data Retention)
 
-The default TTL is typically **7 days on free plans**, which may be too short for audit logs or compliance requirements.
-
-**To configure**: Navigate to Source > Edit > Backend TTL
+Each destination controls how long it keeps your data. If BigQuery is your default backend, open **Source > Edit > BigQuery retention** to see the saved setting or the default for your plan. Select **Check partition expiration in BigQuery** to read the current table setting.
 
 :::warning Configure TTL Before Ingesting Production Data
 Once data exceeds the TTL period, it is **permanently deleted** and cannot be recovered. Always set an appropriate retention period before sending production logs, especially for audit trails.
@@ -433,17 +431,11 @@ Schema updates are additive and new columns cannot be removed through the UI. We
 
 ### Backend Time-To-Live (TTL)
 
-Backend TTL refers to how long data is retained within a given backend. Logflare will manage the retention settings for each backend where available.
+Time-to-live (TTL) describes how long a destination keeps data. The dashboard shows the saved BigQuery retention period or a default when BigQuery is the default backend. A source setting can differ from the table's current partition expiration.
 
-:::warning Use Logflare for Retention Handling Only
-It is not advisable to manage the backend's retention settings directly without going through Logflare, as conflicts may arise.
-:::
+Open **Source > Edit > BigQuery retention** and select **Check partition expiration in BigQuery**. Logflare opens a new tab with the table's response. The check reads the default table without changing it. If the check fails, the actual partition expiration remains unknown.
 
-You can configure the Backend TTL via source settings under Source > Edit > Backend TTL.
-
-![Backend TTL Setting](./backend-ttl.png)
-
-Please refer to backend-specific documentation for in-depth explanation for how retention is handled.
+Check each additional destination separately, even if it receives the same events.
 
 ## Querying
 

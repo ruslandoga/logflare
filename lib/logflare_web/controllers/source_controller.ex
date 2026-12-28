@@ -194,10 +194,11 @@ defmodule LogflareWeb.SourceController do
     render_show_with_assigns(conn, conn.assigns.user, source, avg_rate)
   end
 
-  def edit(%{assigns: %{source: source, plan: plan}} = conn, _params) do
+  def edit(%{assigns: %{source: source, plan: plan}} = conn, params) do
     changeset = Source.update_by_user_changeset(source, %{})
 
     render(conn, "edit.html",
+      bigquery_expiration: LogflareWeb.Helpers.SourceRetention.check(source, params),
       plan: plan,
       changeset: changeset,
       source: source,
