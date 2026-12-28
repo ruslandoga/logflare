@@ -27,7 +27,7 @@ defmodule Logflare.RecordUsages.SyncWorker do
   @impl GenServer
   @spec handle_info(:flush, pos_integer()) :: {:noreply, pos_integer()}
   def handle_info(:flush, interval) do
-    RecordUsages.flush(drain: false)
+    RecordUsages.flush()
     schedule_flush(interval)
     {:noreply, interval}
   end

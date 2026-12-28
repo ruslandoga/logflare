@@ -1122,7 +1122,6 @@ defmodule Logflare.TelemetryTest do
         :log_events,
         :rejected_log_events,
         :pub_sub_rates,
-        :record_usages,
         :team_users,
         :partners,
         :users,
@@ -1138,11 +1137,15 @@ defmodule Logflare.TelemetryTest do
       ]
 
       events = Enum.map(expected_metrics, fn metric -> [:cachex, metric] end)
-      ref = :telemetry_test.attach_event_handlers(self(), events)
+      usage = [:logflare, :record_usages, :buffer]
+      ref = :telemetry_test.attach_event_handlers(self(), [usage | events])
       on_exit(fn -> :telemetry.detach(ref) end)
 
       # simulates telemetry_poller tick
       Telemetry.cachex_metrics()
+
+      assert_receive {^usage, ^ref, %{rows: rows, bytes: bytes}, _}
+      assert rows >= 0 and bytes > 0
 
       for event <- events do
         assert_receive {^event, ^ref, measurements, metadata}

@@ -25,8 +25,7 @@ defmodule Logflare.Telemetry do
   @caches [
             {Logflare.Logs.LogEvents.Cache, :log_events},
             {Logflare.Logs.RejectedLogEvents, :rejected_log_events},
-            {Logflare.PubSubRates.Cache, :pub_sub_rates},
-            {Logflare.RecordUsages.Cache, :record_usages}
+            {Logflare.PubSubRates.Cache, :pub_sub_rates}
           ] ++ context_caches_with_metrics
 
   @process_metrics %{
@@ -230,7 +229,11 @@ defmodule Logflare.Telemetry do
             last_value("cachex.#{metric}.miss_rate"),
             last_value("cachex.#{metric}.total_heap_size", unit: {:byte, :megabyte})
           ]
-        end)
+        end) ++
+          [
+            last_value("logflare.record_usages.buffer.rows"),
+            last_value("logflare.record_usages.buffer.bytes")
+          ]
       else
         []
       end
@@ -1111,6 +1114,12 @@ defmodule Logflare.Telemetry do
     Enum.each(@caches, fn {cache, metric} ->
       :telemetry.execute([:cachex, metric], cache.stats())
     end)
+
+    if stats = Logflare.RecordUsages.Cache.stats() do
+      :telemetry.execute([:logflare, :record_usages, :buffer], stats)
+    end
+
+    :ok
   end
 
   def process_message_queue_metrics do

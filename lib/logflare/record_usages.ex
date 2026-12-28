@@ -7,10 +7,9 @@ defmodule Logflare.RecordUsages do
   `Logflare.RecordUsages.ShutdownWorker` handles best-effort final flush during
   graceful shutdown.
 
-  Recording is asynchronous and best effort, so it never blocks authentication.
-  Usage updates can be dropped if the writer falls behind, or lost before they are
-  saved if the node, cache, or shutdown flush fails or times out. A missing
-  timestamp means usage is unknown rather than the resource has never been used.
+  Each request records the latest second in local ETS. Usage is best effort.
+  A node or table restart loses unsaved samples. A failed shutdown flush can
+  lose them too. A missing timestamp means usage is unknown.
 
   Legacy API key usage is tracked by user, across key rotations and restorations.
   Partner access tokens are not tracked.
@@ -40,9 +39,9 @@ defmodule Logflare.RecordUsages do
     Cache.record({resource_type, id}, System.system_time(:second))
   end
 
-  @spec flush(drain: boolean()) :: :ok
-  def flush(opts \\ []) do
-    snapshot = Cache.snapshot(opts)
+  @spec flush() :: :ok
+  def flush do
+    snapshot = Cache.snapshot()
 
     snapshot
     |> Enum.chunk_every(1_000)

@@ -27,47 +27,43 @@ defmodule LogflareWeb.Plugs.VerifyApiAccessTest do
   end
 
   describe "access token usage" do
-    test "usage cache and writer outages do not change authentication", %{
+    test "a usage table outage does not change authentication", %{
       access_token: token,
       user: user
     } do
-      for child <- [RecordUsages.Cache, RecordUsages.Writer] do
-        assert :ok = Supervisor.terminate_child(Logflare.ContextCache.Supervisor, child)
+      child = RecordUsages.Cache
+      assert :ok = Supervisor.terminate_child(Logflare.ContextCache.Supervisor, child)
 
-        on_exit(fn ->
-          Supervisor.restart_child(Logflare.ContextCache.Supervisor, child)
-        end)
+      on_exit(fn ->
+        Supervisor.restart_child(Logflare.ContextCache.Supervisor, child)
+      end)
 
-        for credential <- [token.token, user.api_key] do
-          build_conn(:post, "/logs")
-          |> put_req_header("x-api-key", credential)
-          |> VerifyApiAccess.call(%{})
-          |> assert_authorized(user)
-        end
-
+      for credential <- [token.token, user.api_key] do
         build_conn(:post, "/logs")
-        |> put_req_header("x-api-key", "invalid-token")
+        |> put_req_header("x-api-key", credential)
         |> VerifyApiAccess.call(%{})
-        |> assert_unauthorized()
-
-        {:ok, _} = Supervisor.restart_child(Logflare.ContextCache.Supervisor, child)
+        |> assert_authorized(user)
       end
+
+      build_conn(:post, "/logs")
+      |> put_req_header("x-api-key", "invalid-token")
+      |> VerifyApiAccess.call(%{})
+      |> assert_unauthorized()
     end
 
-    test "a suspended usage writer bounds its backlog without delaying authentication", %{
+    test "authentication records usage directly while the table owner is suspended", %{
       access_token: token,
       user: user
     } do
       RecordUsages.Cache.record({OauthAccessToken, token.id}, 1)
-      RecordUsages.Cache.snapshot()
-      writer = Process.whereis(RecordUsages.Writer)
+      owner = Process.whereis(RecordUsages.Cache)
 
       on_exit(fn ->
-        if Process.alive?(writer), do: :sys.resume(writer)
+        if Process.alive?(owner), do: :sys.resume(owner)
         RecordUsages.Cache.reset()
       end)
 
-      :sys.suspend(writer)
+      :sys.suspend(owner)
       before_request = System.system_time(:second)
 
       for credential <- [token.token, user.api_key] do
@@ -100,10 +96,10 @@ defmodule LogflareWeb.Plugs.VerifyApiAccessTest do
       )
       |> Enum.each(fn result -> assert result == {:ok, :ok} end)
 
-      {:message_queue_len, backlog} = Process.info(writer, :message_queue_len)
-      assert backlog in 1_000..(1_000 + concurrency + 1)
+      {:message_queue_len, backlog} = Process.info(owner, :message_queue_len)
+      assert backlog == 0
 
-      :sys.resume(writer)
+      :sys.resume(owner)
       snapshot = Map.new(RecordUsages.Cache.snapshot())
       assert Map.fetch!(snapshot, {OauthAccessToken, token.id}) >= before_request
       assert Map.fetch!(snapshot, {User, user.id}) >= before_request
