@@ -10,7 +10,9 @@ on:
     branches: ["**"]
     paths:
       - ".tool-versions"
+      - "priv/repo/migrations/**"
       - "lib/logflare/repo/*"
+      - "lib/logflare/ecto/adapters/pglogical_postgres.ex"
       - "lib/logflare/ecto/adapters/pglogical_postgres/**"
       - "config/runtime.exs"
       - "config/test.exs"
@@ -109,6 +111,9 @@ jobs:
           DB_PASSWORD: postgres
           LOGFLARE_PGLOGICAL_REPLICATE_DDL_COMMANDS_SETS: my_set
         run: epmd -daemon; mix ecto.migrate -r Logflare.Repo.Pglogical --quiet
+
+      - name: Compare migrated columns, constraints and indexes before the fixtures reset both databases
+        run: mix run --no-start test/support/pglogical/check_schema.exs
 
       - name: Run pglogical DDL replication integration tests
         run: mix test --only pglogical_replica
