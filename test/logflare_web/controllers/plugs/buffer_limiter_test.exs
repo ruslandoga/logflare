@@ -754,4 +754,23 @@ defmodule LogflareWeb.Plugs.BufferLimiterTest do
       refute conn.halted
     end
   end
+
+  test "metadata outages return 503 for single and declared sources", %{
+    conn: conn,
+    source: source
+  } do
+    stub(SystemCache, :memory_utilization, fn -> 0.2 end)
+    stub(Backends.Cache, :list_backends, fn _ -> {:error, :database_unavailable} end)
+    source = %{source | default_ingest_backend_enabled?: true}
+
+    for request <- [
+          assign(conn, :source, source),
+          assign(conn, :declared_sources, %{source.token => source})
+        ] do
+      result = BufferLimiter.call(request, %{})
+      assert result.halted
+      assert result.status == 503
+      assert get_resp_header(result, "retry-after") == ["5"]
+    end
+  end
 end

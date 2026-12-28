@@ -1864,20 +1864,40 @@ defmodule Logflare.Backends do
   For other sources, only the system default backend buffer is checked.
   """
   @spec cached_local_pending_buffer_full?(Source.t()) :: boolean()
-  def cached_local_pending_buffer_full?(%Source{default_ingest_backend_enabled?: true} = source) do
-    buffer_full_for_queue?(system_default_ingest_queue_key(source)) or
-      source
-      |> list_dispatch_backends()
-      |> Enum.any?(fn backend ->
-        backend.enabled && backend.default_ingest? &&
-          buffer_full_for_queue?(ingest_queue_key(source, backend))
-      end)
+  def cached_local_pending_buffer_full?(source) do
+    case buffer_capacity(source) do
+      :available ->
+        false
+
+      :full ->
+        true
+
+      {:error, :database_unavailable} ->
+        raise DBConnection.ConnectionError,
+              "database unavailable while listing dispatch backends for source #{source.id}"
+    end
   end
 
-  def cached_local_pending_buffer_full?(%Source{} = source) do
-    source
-    |> system_default_ingest_queue_key()
-    |> buffer_full_for_queue?()
+  @doc "Checks capacity without raising when metadata is unavailable."
+  def buffer_capacity(%Source{} = source) do
+    cond do
+      buffer_full_for_queue?(system_default_ingest_queue_key(source)) ->
+        :full
+
+      source.default_ingest_backend_enabled? ->
+        with {:ok, backends} <- fetch_dispatch_backends(source) do
+          full? =
+            Enum.any?(backends, fn backend ->
+              backend.enabled && backend.default_ingest? &&
+                buffer_full_for_queue?(ingest_queue_key(source, backend))
+            end)
+
+          if full?, do: :full, else: :available
+        end
+
+      true ->
+        :available
+    end
   end
 
   @spec buffer_full_for_queue?(ingest_queue_key()) :: boolean()
