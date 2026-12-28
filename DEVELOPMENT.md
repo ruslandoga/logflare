@@ -58,6 +58,8 @@ make start.st.pg
 
 # run tests
 mix test
+# Skip database creation and migrations when the test database is already up to date
+mix test.only test/logflare/sources_test.exs
 mix test.watch
 make test.failed
 mix test --repeat-until-failure 1000 test/...
