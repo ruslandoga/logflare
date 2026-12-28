@@ -1682,6 +1682,7 @@ defmodule LogflareWeb.EndpointsLiveTest do
 
   describe "LQL sandbox query with ClickHouse backend" do
     @describetag :integration
+    @describetag :clickhouse_integration
 
     setup %{user: user} do
       edge_source = insert(:source, user: user, name: "edge_function_logs")
