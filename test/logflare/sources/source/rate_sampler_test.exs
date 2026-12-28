@@ -117,6 +117,29 @@ defmodule Logflare.Sources.Source.RateSamplerTest do
       assert RateSampler.sample?(token)
     end
 
+    test "concurrent first batches add their counts to the same window" do
+      key = {make_ref(), :cold}
+      on_exit(fn -> :ets.delete(:source_rate_sampler, key) end)
+      parent = self()
+
+      workers =
+        for _ <- 1..16 do
+          Task.async(fn ->
+            send(parent, :ready)
+
+            receive do
+              :start -> RateSampler.bump(key, 3)
+            end
+          end)
+        end
+
+      for _ <- workers, do: assert_receive(:ready, 1000)
+      for worker <- workers, do: send(worker.pid, :start)
+      Task.await_many(workers)
+
+      assert [{^key, _window_start, 48, 3.0}] = :ets.lookup(:source_rate_sampler, key)
+    end
+
     test "bumping the same window multiple times accumulates the count" do
       token = unique_token()
 

@@ -54,7 +54,8 @@ defmodule Logflare.Sources.Source.RateSampler do
 
       [] ->
         provisional_rate = count * 1000 / @window_ms
-        :ets.insert(@table, {key, now, count, provisional_rate})
+        # Another batch can initialize this key between lookup and insertion.
+        :ets.update_counter(@table, key, {3, count}, {key, now, 0, provisional_rate})
     end
 
     :ok
