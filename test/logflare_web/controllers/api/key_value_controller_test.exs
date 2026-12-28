@@ -51,9 +51,9 @@ defmodule LogflareWeb.Api.KeyValueControllerTest do
                |> json_response(201)
     end
 
-    test "upsert overwrites existing values", %{conn: conn, user: user} do
+    test "upsert overwrites existing values at capacity", %{conn: conn, user: user} do
       plan = Logflare.Repo.get_by!(Logflare.Billing.Plan, name: "Free")
-      Ecto.Changeset.change(plan, limit_key_values: 10_000_000) |> Logflare.Repo.update!()
+      Ecto.Changeset.change(plan, limit_key_values: 1) |> Logflare.Repo.update!()
 
       conn
       |> add_access_token(user, "private")
@@ -64,7 +64,10 @@ defmodule LogflareWeb.Api.KeyValueControllerTest do
       conn
       |> add_access_token(user, "private")
       |> put_req_header("content-type", "application/json")
-      |> post(~p"/api/key-values", Jason.encode!([%{key: "a", value: %{n: "updated"}}]))
+      |> post(
+        ~p"/api/key-values",
+        Jason.encode!([%{key: "a", value: %{n: "discard"}}, %{key: "a", value: %{n: "updated"}}])
+      )
       |> json_response(201)
 
       assert [%{"key" => "a", "value" => %{"n" => "updated"}}] =

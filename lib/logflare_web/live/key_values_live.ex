@@ -60,18 +60,10 @@ defmodule LogflareWeb.KeyValuesLive do
   def handle_event("create", params, socket) do
     user = socket.assigns.user
     plan = Billing.get_plan_by_user(user)
-    current_count = KeyValues.count_key_values(user.id)
 
-    if current_count >= plan.limit_key_values do
-      {:noreply, put_flash(socket, :error, "Key-value limit of #{plan.limit_key_values} reached")}
-    else
-      case parse_value_input(params["value"]) do
-        {:error, msg} ->
-          {:noreply, put_flash(socket, :error, msg)}
-
-        {:ok, value} ->
-          create_key_value(socket, params["key"], value)
-      end
+    case parse_value_input(params["value"]) do
+      {:error, msg} -> {:noreply, put_flash(socket, :error, msg)}
+      {:ok, value} -> create_key_value(socket, params["key"], value, plan.limit_key_values)
     end
   end
 
@@ -103,10 +95,13 @@ defmodule LogflareWeb.KeyValuesLive do
     {:noreply, push_patch(socket, to: path)}
   end
 
-  defp create_key_value(socket, key, value) do
+  defp create_key_value(socket, key, value, limit) do
     user = socket.assigns.user
 
-    case KeyValues.create_key_value(%{user_id: user.id, key: key, value: value}) do
+    case KeyValues.create_key_value(%{user_id: user.id, key: key, value: value}, limit) do
+      {:error, :key_value_limit} ->
+        {:noreply, put_flash(socket, :error, "Key-value limit of #{limit} reached")}
+
       {:ok, _kv} ->
         socket =
           socket
