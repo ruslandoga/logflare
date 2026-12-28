@@ -9,7 +9,8 @@ defmodule Logflare.RuntimeConfigTest do
     "POSTGRES_BACKEND_URL",
     "CLICKHOUSE_BACKEND_URL",
     "CLICKHOUSE_BACKEND_POOL_SIZE",
-    "LOGFLARE_CLICKHOUSE_TABLE_SUFFIX"
+    "LOGFLARE_CLICKHOUSE_TABLE_SUFFIX",
+    "SPOOL_PROVIDER"
   ]
   @clickhouse_backend_url "http://localhost:8123/logflare"
   @postgres_backend_url "postgresql://postgres:postgres@localhost/logflare"
@@ -39,6 +40,23 @@ defmodule Logflare.RuntimeConfigTest do
 
   test "defaults the single-tenant backend to BigQuery when no backend URL is configured" do
     assert runtime_backend_type() == :bigquery
+  end
+
+  test "SPOOL_PROVIDER selects the storage provider and ignores blank values" do
+    default = get_in(runtime_config(), [:logflare, :spool])
+
+    System.put_env("SPOOL_PROVIDER", "")
+    assert get_in(runtime_config(), [:logflare, :spool]) == default
+
+    for {value, expected} <- [{"aws", :aws}, {"gcp", :gcp}] do
+      System.put_env("SPOOL_PROVIDER", value)
+      assert get_in(runtime_config(), [:logflare, :spool, :provider]) == expected
+    end
+  end
+
+  test "rejects an unknown SPOOL_PROVIDER at startup" do
+    System.put_env("SPOOL_PROVIDER", "unsupported")
+    assert_raise ArgumentError, ~r/Invalid SPOOL_PROVIDER/, &runtime_config/0
   end
 
   test "configures the ClickHouse table suffix" do
