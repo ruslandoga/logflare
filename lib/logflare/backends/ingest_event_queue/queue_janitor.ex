@@ -101,27 +101,27 @@ defmodule Logflare.Backends.IngestEventQueue.QueueJanitor do
       IngestEventQueue.truncate_recent(queues_key, state.remainder)
     end
 
-    size = IngestEventQueue.get_table_size(table_key)
-
-    if is_integer(size) and size > state.max and pid != nil do
-      to_drop = round(state.purge_ratio * size)
-      IngestEventQueue.drop_pending(table_key, to_drop)
-
+    with size when is_integer(size) and size > state.max and pid != nil <-
+           IngestEventQueue.get_table_size(table_key),
+         {:ok, dropped} when dropped > 0 <-
+           IngestEventQueue.drop_pending(table_key, round(state.purge_ratio * size)) do
       log_msg =
         case queue_type do
           :consolidated ->
-            "IngestEventQueue consolidated :ets buffer exceeded max for backend_id=#{state.backend_id}, dropping #{to_drop} events"
+            "IngestEventQueue consolidated :ets buffer exceeded max for backend_id=#{state.backend_id}, dropping #{dropped} events"
 
           :source ->
-            "IngestEventQueue private :ets buffer exceeded max for source id=#{state.source_id}, dropping #{to_drop} events"
+            "IngestEventQueue private :ets buffer exceeded max for source id=#{state.source_id}, dropping #{dropped} events"
         end
 
       Logger.warning(log_msg,
         backend_id: state.backend_id,
         source_id: state.source_token,
         source_token: state.source_token,
-        ingest_drop_count: to_drop
+        ingest_drop_count: dropped
       )
+    else
+      _ -> nil
     end
   end
 
