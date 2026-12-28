@@ -288,7 +288,8 @@ defmodule Logflare.Mixfile do
       setup: ["deps.get", "ecto.setup", "ecto.seed"],
       # coveralls will trigger unit tests as well
       test: ["ecto.create --quiet", &migrate_quiet/1, "test --no-start"],
-      "test.only": ["test --no-start"],
+      # Calling "test" by name would also run the database setup alias above.
+      "test.only": &Mix.Tasks.Test.run(["--no-start" | &1]),
       "test.watch": ["test.watch --no-start"],
       "test.compile": ["compile --warnings-as-errors"],
       "test.format": ["format --check-formatted"],

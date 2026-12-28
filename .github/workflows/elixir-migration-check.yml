@@ -7,6 +7,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - ".github/workflows/elixir-migration-check.yml"
       - "priv/repo/migrations/**"
       - "mix.exs"
       - "lib/logflare/ecto/adapters/pglogical_postgres.ex"
@@ -76,6 +77,8 @@ jobs:
       SHELL: /bin/bash
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Prepare Telegraf Output Dir
         run: |
@@ -129,7 +132,42 @@ jobs:
         run: mix deps.get
       - name: Migrate
         run: mix ecto.setup
-      - name: Rollback
-        run: mix ecto.rollback
+      - name: Roll back through the earliest changed migration and migrate forward
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          POSTGRES_ID: ${{ job.services.postgres.id }}
+        run: |
+          versions() {
+            docker exec -e PGPASSWORD=postgres "$POSTGRES_ID" psql -XAt -h localhost -U postgres -d logflare_test \
+              -c 'SELECT version FROM schema_migrations ORDER BY version'
+          }
+
+          before=$(versions)
+          [[ -n "$before" ]] || { echo "No migrations applied"; exit 1; }
+          targets=
+          if [[ -n "$BASE_SHA" ]]; then
+            targets=$(git diff --no-renames --diff-filter=AM --name-only "$BASE_SHA...$HEAD_SHA" -- 'priv/repo/migrations/*.exs' |
+              sed -nE 's@.*/([0-9]+)_.*\.exs$@\1@p' | sort -n)
+          fi
+          # Keep a one-step check for manual runs and changes outside migrations.
+          targets=${targets:-$(tail -n 1 <<< "$before")}
+          for version in $targets; do
+            grep -Fxq "$version" <<< "$before" || { echo "Missing migration $version before rollback"; exit 1; }
+          done
+
+          mix ecto.rollback --to "$(head -n 1 <<< "$targets")"
+          remaining=$(versions)
+          for version in $targets; do
+            if grep -Fxq "$version" <<< "$remaining"; then
+              echo "Migration $version is still applied after rollback"
+              exit 1
+            fi
+          done
+
+          mix ecto.migrate
+          restored=$(versions)
+          diff -u <(echo "$before") <(echo "$restored")
       - name: Test
         run: make test.only
