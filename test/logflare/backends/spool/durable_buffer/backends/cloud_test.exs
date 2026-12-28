@@ -407,4 +407,32 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.CloudTest do
       assert {:ok, ^state} = Backend.truncate(state, 0)
     end
   end
+
+  test "publication retries reuse one upload" do
+    owner = self()
+
+    stub(StorageMod, :put, fn _, key, _, _ ->
+      send(owner, {:put, key})
+      {:ok, %{}}
+    end)
+
+    stub(QueueMod, :publish, fn "queue", body ->
+      send(owner, {:publish, Jason.decode!(body)["file_key"]})
+      {:error, :timeout}
+    end)
+
+    {:ok, state} = Backend.open(config(%{queue_ref: "queue"}), 0)
+    assert {:error, :timeout, _} = Backend.commit(state, batch(["one"]), 0, {0, 1})
+    assert_received {:put, key}
+    for _ <- 1..3, do: assert_received({:publish, ^key})
+    refute_received {:put, _}
+    refute_received {:publish, _}
+  end
+
+  test "an unresolved configured queue must resolve before storage receives data" do
+    stub(QueueMod, :resolve, fn "queue" -> {:error, :offline} end)
+    reject(&StorageMod.put/4)
+    {:ok, state} = Backend.open(config(%{queue_ref: {:unresolved, "queue"}}), 0)
+    assert {:error, :offline, _} = Backend.commit(state, batch(["one"]), 0, {0, 1})
+  end
 end
