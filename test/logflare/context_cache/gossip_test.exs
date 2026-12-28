@@ -106,17 +106,26 @@ defmodule Logflare.ContextCache.GossipTest do
       assert Cachex.get!(Sources.Cache, cache_key) == {:cached, value}
     end
 
-    test "refreshes ttl when value is already cached", %{telemetry_ref: telemetry_ref} do
+    test "keeps the value and original expiry of existing entries", %{
+      telemetry_ref: telemetry_ref
+    } do
+      incoming = %{id: 111, name: "from_peer"}
       cache_key = {:get, [111]}
-      existing_value = {:cached, %{id: 111, name: "local_data"}}
 
-      Cachex.put(Sources.Cache, cache_key, existing_value)
-      ContextCache.Gossip.receive(Sources.Cache, cache_key, %{id: 111, name: "stale"})
+      for local <- [incoming, %{id: 111, name: "local"}, nil, []] do
+        Cachex.put!(Sources.Cache, cache_key, {:cached, local}, expire: :timer.minutes(1))
+        {:ok, original} = Cachex.inspect(Sources.Cache, {:entry, cache_key})
 
-      assert_receive {[:logflare, :context_cache_gossip, :receive, :stop], ^telemetry_ref,
-                      _measurements, %{action: :refreshed, cache: Sources.Cache, key: ^cache_key}}
+        # Cachex records the start of the TTL in milliseconds. Make a refresh observable.
+        Process.sleep(2)
+        ContextCache.Gossip.receive(Sources.Cache, cache_key, incoming)
 
-      assert Cachex.get!(Sources.Cache, cache_key) == existing_value
+        assert {:ok, ^original} = Cachex.inspect(Sources.Cache, {:entry, cache_key})
+
+        assert_receive {[:logflare, :context_cache_gossip, :receive, :stop], ^telemetry_ref,
+                        _measurements,
+                        %{action: :dropped_existing, cache: Sources.Cache, key: ^cache_key}}
+      end
     end
 
     test "drops received value when record is tombstoned", %{telemetry_ref: telemetry_ref} do

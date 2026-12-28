@@ -4,7 +4,8 @@ defmodule Logflare.ContextCache.Gossip do
 
   When a local cache miss occurs and the value is fetched, this module can be
   used to multicast the data to a subset of peer nodes. This populates peer caches
-  to improve cluster-wide hit rates and reduce database load.
+  to improve cluster-wide hit rates and reduce database load. Peers that already
+  hold a value keep its original expiry, even when both nodes have the same value.
 
   ### Default Logging Handler
 
@@ -89,8 +90,8 @@ defmodule Logflare.ContextCache.Gossip do
           :cached ->
             Logger.notice("Cached gossip for #{cache} #{inspect(key)} in #{duration}ms")
 
-          :refreshed ->
-            Logger.notice("Refreshed gossip for #{cache} #{inspect(key)} in #{duration}ms")
+          :dropped_existing ->
+            Logger.notice("Kept existing entry for #{cache} #{inspect(key)} in #{duration}ms")
         end
     end
   end
@@ -161,9 +162,7 @@ defmodule Logflare.ContextCache.Gossip do
 
   defp do_receive(cache, key, value) do
     if Cachex.exists?(cache, key) == {:ok, true} do
-      # refresh if the node already has this cache key
-      Cachex.refresh(cache, key)
-      :refreshed
+      :dropped_existing
     else
       pkeys = pkeys_from_cached_value(value)
 
