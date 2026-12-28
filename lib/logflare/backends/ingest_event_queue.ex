@@ -1528,6 +1528,17 @@ defmodule Logflare.Backends.IngestEventQueue do
       :ok
   end
 
+  @doc "Settles terminal claims once per delivery. Leave retryable claims outstanding."
+  def finish_claims(items, pointer_for \\ &Function.identity/1) do
+    items
+    |> Enum.reduce(%{}, fn item, counts ->
+      pointer = pointer_for.(item)
+      delete_id(pointer.tid, pointer.gen_event_id)
+      Map.update(counts, pointer.spool_handle, 1, &(&1 + 1))
+    end)
+    |> Enum.each(fn {handle, count} -> SpoolAck.ack(handle, count) end)
+  end
+
   defp select_to_insert(_tid, _ms, _size, 0), do: []
 
   defp select_to_insert(tid, ms, size, n) do

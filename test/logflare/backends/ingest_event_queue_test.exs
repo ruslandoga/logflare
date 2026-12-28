@@ -2429,4 +2429,21 @@ defmodule Logflare.Backends.IngestEventQueueTest do
       await_counter(counter, index, target)
     end
   end
+
+  test "terminal claims release only their share of the receipt" do
+    key = {System.unique_integer([:positive]), nil, self()}
+    handle = make_ref()
+    SpoolAck.register(handle, QueueMod, "queue")
+    on_exit(fn -> SpoolAck.abandon(handle) end)
+    {:ok, _} = IngestEventQueue.upsert_tid(key)
+    events = for id <- ["a", "b", "c"], do: %LogEvent{id: id, spool_handle: handle}
+    assert :ok = IngestEventQueue.add_to_table(key, events)
+    assert {:ok, [a, b, c], _} = IngestEventQueue.pop_pending_pointers(key, 3)
+    assert :ok = IngestEventQueue.finish_claims([a, b])
+    refute IngestEventQueue.lookup_event(a.tid, a.gen_event_id)
+    refute IngestEventQueue.lookup_event(b.tid, b.gen_event_id)
+    assert %LogEvent{} = IngestEventQueue.lookup_event(c.tid, c.gen_event_id)
+    assert {:ok, %{count: 1}} = SpoolAck.lookup(handle)
+    IngestEventQueue.delete_id(c.tid, c.gen_event_id)
+  end
 end
