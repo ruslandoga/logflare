@@ -24,15 +24,31 @@ defmodule Logflare.Sources.RetentionInputsTest do
     end
   end
 
-  test "resubmitting the saved value does not fetch the plan" do
-    reject(&Users.get/1)
-    reject(&Billing.get_plan_by_user/1)
-    source = %{@source | bigquery_table_ttl: 7}
+  test "resubmitting the saved value checks today's plan before a retry" do
+    user = %Logflare.User{id: 42, bigquery_project_id: GCPConfig.default_project_id()}
+    stub(Users, :get, fn 42 -> user end)
+
+    stub(Billing, :get_plan_by_user, fn ^user ->
+      %Billing.Plan{limit_source_ttl: :timer.hours(72)}
+    end)
 
     for attrs <- [%{"retention_days" => "7"}, %{bigquery_table_ttl: 7}] do
+      source = %{@source | bigquery_table_ttl: 7, retention_days: 7}
       changeset = Source.update_by_user_changeset(source, attrs)
-      assert changeset.valid?
-      refute Map.has_key?(changeset.changes, :bigquery_table_ttl)
+      refute changeset.valid?
+      assert {"ttl is over your plan limit", []} = changeset.errors[:retention_days]
+    end
+  end
+
+  test "negative days are invalid even before the source has an owner" do
+    reject(&Users.get/1)
+    reject(&Billing.get_plan_by_user/1)
+
+    for source <- [@source, %{@source | user_id: nil}],
+        attrs <- [%{"retention_days" => "-1"}, %{bigquery_table_ttl: -1}] do
+      changeset = Source.update_by_user_changeset(source, attrs)
+      refute changeset.valid?
+      assert {"must be zero or greater", []} = changeset.errors[:retention_days]
     end
   end
 
