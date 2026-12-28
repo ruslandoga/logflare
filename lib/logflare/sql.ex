@@ -528,8 +528,15 @@ defmodule Logflare.Sql do
   @spec parameter_positions(query :: String.t(), opts :: Keyword.t()) ::
           {:ok, %{integer() => String.t()}}
   def parameter_positions(query, opts \\ []) when is_non_empty_binary(query) and is_list(opts) do
-    {:ok, parameters} = parameters(query, opts)
-    {:ok, do_parameter_positions_mapping(query, parameters)}
+    with {:ok, ast} <- Parser.parse(Keyword.get(opts, :dialect, "bigquery"), query) do
+      positions =
+        ast
+        |> DialectTranslation.parameter_names()
+        |> Enum.with_index(1)
+        |> Map.new(fn {name, index} -> {index, name} end)
+
+      {:ok, positions}
+    end
   end
 
   @doc """
@@ -1393,26 +1400,5 @@ defmodule Logflare.Sql do
     for source <- sources, into: %{} do
       {source.name, source}
     end
-  end
-
-  @spec do_parameter_positions_mapping(query :: String.t(), params :: [String.t()]) :: %{
-          integer() => String.t()
-        }
-  defp do_parameter_positions_mapping(_query, []), do: %{}
-
-  defp do_parameter_positions_mapping(query, params)
-       when is_non_empty_binary(query) and is_list(params) do
-    str =
-      params
-      |> Enum.uniq()
-      |> Enum.join("|")
-
-    regexp = Regex.compile!("@(#{str})(?:\\s|$|\\,|\\,|\\)|\\()")
-
-    Regex.scan(regexp, query)
-    |> Enum.with_index(1)
-    |> Enum.reduce(%{}, fn {[_, param], index}, acc ->
-      Map.put(acc, index, String.trim(param))
-    end)
   end
 end

@@ -1524,20 +1524,25 @@ defmodule Logflare.Endpoints do
          {:ok, settings} <- endpoint_clickhouse_settings(endpoint_query, input_params),
          {:ok, final_query} <-
            maybe_transform_query(backend, adaptor, transformed_query, sql_language) do
-      # handle parameter mapping
       query_args =
-        if Backends.Adaptor.can_map_query_parameters?(backend) do
-          mapped_params =
-            adaptor.map_query_parameters(
-              endpoint_query.query,
-              final_query,
-              declared_params,
-              input_params
-            )
+        case final_query do
+          {statement, names} ->
+            {statement, Enum.map(names, &Map.get(input_params, &1))}
 
-          {final_query, mapped_params}
-        else
-          {final_query, declared_params, input_params, endpoint_query}
+          statement ->
+            if Backends.Adaptor.can_map_query_parameters?(backend) do
+              values =
+                adaptor.map_query_parameters(
+                  endpoint_query.query,
+                  statement,
+                  declared_params,
+                  input_params
+                )
+
+              {statement, values}
+            else
+              {statement, declared_params, input_params, endpoint_query}
+            end
         end
 
       redact_pii = Keyword.get(opts, :redact_pii, endpoint_query.redact_pii)
@@ -1631,10 +1636,11 @@ defmodule Logflare.Endpoints do
           adaptor :: module(),
           transformed_query :: String.t(),
           sql_language :: atom()
-        ) :: {:ok, String.t()} | {:error, String.t()}
+        ) :: {:ok, String.t() | {String.t(), [String.t()]}} | {:error, String.t()}
   defp maybe_transform_query(backend, adaptor, transformed_query, sql_language) do
     if Backends.Adaptor.can_transform_query?(backend) do
-      transformation_context = build_transformation_context(backend)
+      transformation_context =
+        Map.put(build_transformation_context(backend), :return_bindings, true)
 
       case adaptor.transform_query(transformed_query, sql_language, transformation_context) do
         {:ok, adapted_query} ->

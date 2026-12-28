@@ -195,7 +195,12 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptor do
   def transform_query(query, :bq_sql, context) do
     if SingleTenant.bigquery_sql_on_postgres?() do
       schema_prefix = Map.get(context, :schema_prefix)
-      Sql.translate(:bq_sql, :pg_sql, query, schema_prefix)
+
+      if Map.get(context, :return_bindings, false) do
+        Sql.DialectTranslation.translate_with_parameters(query, schema_prefix)
+      else
+        Sql.translate(:bq_sql, :pg_sql, query, schema_prefix)
+      end
     else
       {:error, "BigQuery SQL not supported by this PostgreSQL backend"}
     end

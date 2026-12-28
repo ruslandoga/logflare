@@ -354,7 +354,7 @@ defmodule Logflare.Backends.Adaptor do
     * `context` - Additional context that might be needed for transformation (e.g., schema_prefix)
   """
   @callback transform_query(query :: String.t(), from_language :: atom(), context :: map()) ::
-              {:ok, String.t()} | {:error, term()}
+              {:ok, String.t() | {String.t(), [String.t()]}} | {:error, term()}
 
   @doc """
   Sends an alert notification for a given backend.

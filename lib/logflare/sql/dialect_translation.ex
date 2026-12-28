@@ -26,11 +26,17 @@ defmodule Logflare.Sql.DialectTranslation do
   @spec translate_bq_to_pg(query :: String.t(), schema_prefix :: String.t() | nil) ::
           {:ok, String.t()} | {:error, String.t()}
   def translate_bq_to_pg(query, schema_prefix \\ nil) when is_non_empty_binary(query) do
+    with {:ok, {statement, _names}} <- translate_with_parameters(query, schema_prefix) do
+      {:ok, statement}
+    end
+  end
+
+  @doc "Returns the SQL and the argument names belonging to its numbered parameters."
+  def translate_with_parameters(query, schema_prefix) do
     with {:ok, stmts} <- Parser.parse("bigquery", query),
          ast = Enum.map(stmts, &convert_bq_statement/1),
-         {:ok, query_string} <- Parser.to_string(ast) do
-      params = AstUtils.extract_parameters(ast)
-
+         {bound, names} = bind_parameters(ast),
+         {:ok, query_string} <- Parser.to_string(bound) do
       # explicitly set the schema prefix of the table
       replacement_pattern =
         if schema_prefix do
@@ -41,7 +47,6 @@ defmodule Logflare.Sql.DialectTranslation do
 
       converted =
         query_string
-        |> bq_to_pg_convert_parameters(params)
         # TODO: remove once sqlparser-rs bug is fixed
         # parser for postgres adds parenthesis to the end for postgres
         |> String.replace(~r/current\_timestamp\(\)/im, "current_timestamp")
@@ -51,7 +56,7 @@ defmodule Logflare.Sql.DialectTranslation do
         "Postgres translation is complete: #{query} | \n output: #{inspect(converted, limit: :infinity)}"
       )
 
-      {:ok, converted}
+      {:ok, {converted, names}}
     end
   end
 
@@ -65,37 +70,50 @@ defmodule Logflare.Sql.DialectTranslation do
     |> pg_traverse_final_pass()
   end
 
-  @spec bq_to_pg_convert_parameters(string :: String.t(), params :: [String.t()]) :: String.t()
-  defp bq_to_pg_convert_parameters(string, []), do: string
+  # AST map traversal is not SQL order. Source spans identify occurrences even
+  # when translation moves an expression into a different clause.
+  @doc false
+  def parameter_names(ast), do: Enum.map(occurrences(ast), &elem(&1, 1))
 
-  defp bq_to_pg_convert_parameters(string, params) do
-    do_parameter_positions_mapping(string, params)
-    |> Map.to_list()
-    |> Enum.sort_by(fn {i, _v} -> i end, :asc)
-    |> Enum.reduce(string, fn {index, param}, acc ->
-      Regex.replace(~r/@#{param}(?!:\s)/, acc, "$#{index}::text", global: false)
+  defp occurrences(ast) do
+    ast
+    |> AstUtils.collect_from_ast(fn node ->
+      case parameter(node) do
+        nil -> :skip
+        pair -> {:collect, pair}
+      end
     end)
+    |> Enum.sort()
   end
 
-  @spec do_parameter_positions_mapping(query :: String.t(), params :: [String.t()]) :: %{
-          pos_integer() => String.t()
-        }
-  defp do_parameter_positions_mapping(_query, []), do: %{}
+  defp parameter({"Identifier", %{"quote_style" => nil, "value" => "@" <> name, "span" => span}}),
+    do: occurrence(name, span)
 
-  defp do_parameter_positions_mapping(query, params)
-       when is_non_empty_binary(query) and is_list(params) do
-    str =
-      params
-      |> Enum.uniq()
-      |> Enum.join("|")
+  defp parameter({"Value", %{"value" => %{"Placeholder" => "@" <> name}, "span" => span}}),
+    do: occurrence(name, span)
 
-    regexp = Regex.compile!("@(#{str})(?:\\s|$|\\,|\\,|\\)|\\()")
+  defp parameter(_), do: nil
 
-    Regex.scan(regexp, query)
-    |> Enum.with_index(1)
-    |> Enum.reduce(%{}, fn {[_, param], index}, acc ->
-      Map.put(acc, index, String.trim(param))
-    end)
+  defp occurrence("@" <> _, _), do: nil
+  defp occurrence(name, %{"start" => %{"line" => line, "column" => col}}), do: {{line, col}, name}
+
+  defp bind_parameters(ast) do
+    params = occurrences(ast) |> Enum.uniq()
+    positions = params |> Enum.with_index(1) |> Map.new()
+
+    bound =
+      AstUtils.transform_recursive(ast, positions, fn node, indices ->
+        case parameter(node) do
+          nil ->
+            {:recurse, node}
+
+          occurrence ->
+            index = Map.fetch!(indices, occurrence)
+            {"Identifier", AstUtils.build_identifier("$#{index}::text")}
+        end
+      end)
+
+    {bound, Enum.map(params, &elem(&1, 1))}
   end
 
   @spec bq_to_pg_convert_string_literals(ast :: any()) :: any()
