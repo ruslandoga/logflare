@@ -57,6 +57,7 @@ defmodule Logflare.Endpoints do
 
   @typep query_route :: %{
            backend: Backend.t() | nil,
+           requested_label: String.t() | nil,
            effective_label: String.t() | nil,
            rule_index: pos_integer() | nil
          }
@@ -1062,14 +1063,8 @@ defmodule Logflare.Endpoints do
   @spec query_route(EndpointQuery.t(), keyword()) :: query_route_result()
   defp query_route(query, opts) do
     case route_backend(query, Keyword.get(opts, :default_backend)) do
-      {:ok, %Backend{type: :clickhouse, config: config} = backend} ->
-        case ReadClusterOverrides.match(config, query, opts[:read_cluster]) do
-          {label, index} -> {:ok, %{backend: backend, effective_label: label, rule_index: index}}
-          nil -> {:ok, unmatched_route(backend, opts)}
-        end
-
       {:ok, backend} ->
-        {:ok, unmatched_route(backend, opts)}
+        {:ok, ReadClusterOverrides.resolve(backend, query, opts[:read_cluster])}
 
       {:error, _reason} = error ->
         error
@@ -1083,25 +1078,12 @@ defmodule Logflare.Endpoints do
 
   @spec unmatched_route(Backend.t() | nil, keyword()) :: query_route()
   defp unmatched_route(backend, opts),
-    do: %{backend: backend, effective_label: opts[:read_cluster], rule_index: nil}
+    do: ReadClusterOverrides.resolve(backend, nil, opts[:read_cluster])
 
   @spec result_cache_route(query_route(), EndpointQuery.t(), keyword()) :: ResultsCache.route()
-  defp result_cache_route(
-         %{backend: %Backend{id: id}, effective_label: label, rule_index: index},
-         query,
-         opts
-       )
-       when not is_nil(index),
-       do: {:routed, {id, label, Keyword.get(opts, :redact_pii, query.redact_pii)}}
-
-  defp result_cache_route(
-         %{backend: %Backend{type: :clickhouse, id: id}, effective_label: "quarantine"},
-         query,
-         opts
-       ),
-       do: {:quarantine, id, Keyword.get(opts, :redact_pii, query.redact_pii)}
-
-  defp result_cache_route(_route, _query, _opts), do: :legacy
+  defp result_cache_route(route, query, opts) do
+    ReadClusterOverrides.cache_route(route, Keyword.get(opts, :redact_pii, query.redact_pii))
+  end
 
   @spec cache_replaced_error() :: {:error, cache_error()}
   defp cache_replaced_error do
@@ -1403,18 +1385,22 @@ defmodule Logflare.Endpoints do
        )
        when language == :ch_sql or is_integer(id) do
     case query_route(endpoint, opts) do
-      {:ok, %{backend: %Backend{type: :clickhouse} = backend, effective_label: label}} ->
+      {:ok, %{backend: %Backend{type: :clickhouse} = backend} = route} ->
         with {:ok, settings} <- endpoint_clickhouse_settings(endpoint, params) do
           policy_opts = [
             query_type: :endpoint,
             allow_clickhouse_sql_settings: true,
             sandboxed_clickhouse_sql: Keyword.get(opts, :sandboxed_clickhouse_sql, false),
-            read_cluster: label,
             filesystem_cache_settings: settings,
             enforced_clickhouse_settings: endpoint.enforced_clickhouse_settings
           ]
 
-          ClickHouseAdaptor.prepare_query(backend, query, policy_opts)
+          ClickHouseAdaptor.preview_endpoint_query(
+            backend,
+            query,
+            endpoint,
+            ReadClusterOverrides.options(policy_opts, route)
+          )
         end
 
       {:ok, _route} ->
@@ -1549,11 +1535,9 @@ defmodule Logflare.Endpoints do
         |> Keyword.put(:filesystem_cache_settings, settings)
         |> Keyword.put(:validated_clickhouse_sql, endpoint_query.language == :ch_sql)
         |> Keyword.put(:endpoint_id, endpoint_query.id)
-        |> Keyword.put(:requested_read_cluster, opts[:read_cluster])
-        |> Keyword.put(:read_cluster_rule, route.rule_index)
-        |> put_read_cluster_override(route)
+        |> ReadClusterOverrides.options(route)
 
-      emit_read_cluster_override(route, opts[:read_cluster])
+      emit_read_cluster_override(route, route.requested_label)
 
       case adaptor.execute_query(backend, query_args, query_opts) do
         {:ok, %QueryResult{rows: rows} = result} ->
@@ -1594,12 +1578,6 @@ defmodule Logflare.Endpoints do
   @spec cache_route_snapshot(EndpointQuery.t()) :: route_snapshot()
   defp cache_route_snapshot(%EndpointQuery{} = query),
     do: {query.backend_id, query.language, query.name, query.labels}
-
-  @spec put_read_cluster_override(keyword(), query_route()) :: keyword()
-  defp put_read_cluster_override(opts, %{rule_index: nil}), do: opts
-
-  defp put_read_cluster_override(opts, %{effective_label: label}),
-    do: Keyword.put(opts, :read_cluster, label)
 
   @spec emit_read_cluster_override(query_route(), String.t() | nil) :: :ok
   defp emit_read_cluster_override(%{rule_index: nil}, _requested), do: :ok

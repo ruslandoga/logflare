@@ -7,7 +7,7 @@ defmodule Logflare.Endpoints.ResultsCache do
 
   require Logger
 
-  alias Logflare.Backends.Adaptor.ClickHouseAdaptor
+  alias Logflare.Backends.Adaptor.ClickHouseAdaptor.ReadAttempt
   alias Logflare.Backends.QueryError
   alias Logflare.Endpoints
   alias Logflare.Endpoints.EndpointQuery
@@ -255,12 +255,7 @@ defmodule Logflare.Endpoints.ResultsCache do
 
   def handle_info(
         {ref,
-         {:error,
-          %QueryError{
-            backend: ClickHouseAdaptor,
-            kind: :connection_error,
-            raw_error: %Mint.TransportError{reason: :closed}
-          } = error,
+         {:error, %QueryError{} = error,
           %EndpointQuery{cache_duration_seconds: ttl, proactive_requerying_seconds: interval}}},
         %__MODULE__{draining?: false, cached_result: cached, shutdown_timer: shutdown_timer} =
           state
@@ -268,8 +263,13 @@ defmodule Logflare.Endpoints.ResultsCache do
       when is_reference(ref) and is_map(cached) and is_reference(shutdown_timer) and
              is_pos_integer(ttl) and is_pos_integer(interval) do
     state = complete_query(state, ref, {:error, error})
-    cancel_timer(state.refresh_timer)
-    {:noreply, %{state | refresh_timer: schedule_refresh(interval)}}
+
+    if ReadAttempt.lost_response?(error) do
+      cancel_timer(state.refresh_timer)
+      {:noreply, %{state | refresh_timer: schedule_refresh(interval)}}
+    else
+      {:stop, :normal, state}
+    end
   end
 
   def handle_info({ref, {:error, response, _query}}, state) when is_reference(ref) do

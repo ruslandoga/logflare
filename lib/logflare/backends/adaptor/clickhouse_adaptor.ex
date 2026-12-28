@@ -25,6 +25,7 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptor do
   alias __MODULE__.QueryConnectionSup
   alias __MODULE__.QueryErrorNormalizer
   alias __MODULE__.QueryTemplates
+  alias __MODULE__.ReadAttempt
   alias Ecto.Changeset
   alias Logflare.Backends
   alias Logflare.Backends.Adaptor
@@ -915,6 +916,13 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptor do
     end
   end
 
+  @doc "Preview the same row limit and policy applied by endpoint execution."
+  def preview_endpoint_query(backend, query, endpoint, opts) do
+    with {:ok, {limited, _cap}} <- limit_endpoint_query(query, endpoint, opts) do
+      prepare_query(backend, limited, opts)
+    end
+  end
+
   @spec prepare_query_result(Backend.t(), iodata(), keyword()) ::
           {:ok, String.t()}
           | {:error, String.t() | ClickHouseSqlSettings.missing_baseline_error()}
@@ -1057,40 +1065,10 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptor do
   @spec query_pool(
           Backend.t(),
           String.t() | nil,
-          (pid() -> {:ok, Ch.Result.t()} | {:error, Exception.t()}),
-          boolean()
+          (pid() -> {:ok, Ch.Result.t()} | {:error, Exception.t()})
         ) :: {:ok, Ch.Result.t()} | pool_failure()
-  defp query_pool(%Backend{} = backend, label, query, retry? \\ true) do
-    with {:pool, {:ok, pool}} <- {:pool, ensure_query_connection_manager_started(backend, label)},
-         {:ok, _result} = result <- query.(pool) do
-      result
-    else
-      {:pool, {:error, reason}} ->
-        {:pre_send_error, reason}
-
-      {:error, %Mint.HTTPError{module: Mint.HTTP1, reason: :closed}} when retry? ->
-        query_pool(backend, label, query, false)
-
-      {:error, %Mint.HTTPError{module: Mint.HTTP1, reason: :closed} = error} ->
-        {:pre_send_error, error}
-
-      {:error, _reason} = error ->
-        error
-    end
-  catch
-    # DBConnection exits the caller, rather than returning an error, when the
-    # pool stops mid-checkout. A pool stopped once drained after a refresh, or
-    # when idle, exits with :normal, or :noproc if the pool is gone before
-    # checkout; both are worth one retry.
-    # Backend deletion exits with :shutdown and must not restart the pool.
-    # The shape comes from the private DBConnection.Holder, so recheck it
-    # on upgrades.
-    :exit, {reason, {DBConnection.Holder, :checkout, _args}}
-    when reason in [:normal, :noproc] and retry? ->
-      query_pool(backend, label, query, false)
-
-    :exit, {reason, {DBConnection.Holder, :checkout, _args}} ->
-      {:pre_send_error, reason}
+  defp query_pool(%Backend{} = backend, label, query) do
+    ReadAttempt.run(fn -> ensure_query_connection_manager_started(backend, label) end, query)
   end
 
   @spec log_query_error(QueryError.t(), Backend.t(), String.t() | nil) :: QueryError.t()
@@ -1143,19 +1121,13 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptor do
        ) do
     default = default_read_cluster_label(backend)
 
-    if is_non_empty_binary(default) and default != label and pool_failover_allowed?(reason) do
+    if is_non_empty_binary(default) and default != label and ReadAttempt.allow_failover?(reason) do
       {fail_over_to_default_cluster(backend, statement, params, label, headers, context, default),
        default}
     else
       {failure, label}
     end
   end
-
-  @spec pool_failover_allowed?(term()) :: boolean()
-  defp pool_failover_allowed?(:backend_not_found), do: false
-  defp pool_failover_allowed?(:shutdown), do: false
-  defp pool_failover_allowed?({:shutdown, _reason}), do: false
-  defp pool_failover_allowed?(_reason), do: true
 
   @spec fail_over_to_default_cluster(
           Backend.t(),

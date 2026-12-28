@@ -84,6 +84,35 @@ defmodule Logflare.Backends.Adaptor.ClickHouseAdaptor.ReadClusterOverrides do
   defp valid_condition?({key, value}),
     do: is_binary(key) and key != "" and is_binary(value) and value != ""
 
+  @doc "Resolve the requested label before physical pool selection or failover."
+  def resolve(%{type: :clickhouse, config: config} = backend, endpoint, requested) do
+    {effective, index} = match(config, endpoint, requested) || {requested, nil}
+    %{backend: backend, requested_label: requested, effective_label: effective, rule_index: index}
+  end
+
+  def resolve(backend, _endpoint, requested) do
+    %{backend: backend, requested_label: requested, effective_label: requested, rule_index: nil}
+  end
+
+  @doc "Derive the settings and query log options from the same routing decision."
+  def options(opts, route) do
+    opts
+    |> Keyword.put(:requested_read_cluster, route.requested_label)
+    |> Keyword.put(:read_cluster_rule, route.rule_index)
+    |> Keyword.put(:read_cluster, route.effective_label)
+  end
+
+  def cache_route(%{backend: %{id: id}, effective_label: label, rule_index: index}, redact)
+      when not is_nil(index), do: {:routed, {id, label, redact}}
+
+  def cache_route(
+        %{backend: %{type: :clickhouse, id: id}, effective_label: "quarantine"},
+        redact
+      ),
+      do: {:quarantine, id, redact}
+
+  def cache_route(_route, _redact), do: :legacy
+
   @spec match(map(), EndpointQuery.t() | nil, String.t() | nil) :: match_result()
   def match(%{read_cluster_overrides: [_ | _] = rules}, %EndpointQuery{} = endpoint, requested) do
     rules
