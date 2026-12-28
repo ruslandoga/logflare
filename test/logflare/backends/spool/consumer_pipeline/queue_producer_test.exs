@@ -783,6 +783,32 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
   end
 
   describe "prefetch task crash resilience" do
+    test "recovers a killed prefetch and finishes draining if its replacement dies" do
+      parent = self()
+
+      stub(QueueMod, :receive, fn _url, _opts ->
+        send(parent, {:fetching, self()})
+
+        receive do
+          :release -> {:ok, []}
+        after
+          5_000 -> {:ok, []}
+        end
+      end)
+
+      producer = start_producer() |> poll_with_demand()
+      assert_receive {:fetching, first}, 2_000
+      Process.exit(first, :kill)
+
+      assert_receive {:fetching, second}, 2_000
+      assert :ok = QueueProducer.stop_receiving(producer)
+      refute QueueProducer.drained?(producer)
+      Process.exit(second, :kill)
+
+      TestUtils.retry_assert(fn -> assert QueueProducer.drained?(producer) end)
+      refute_received {:fetching, _}
+    end
+
     test "a crashing prefetch does not permanently stall the producer" do
       stub_ack_nack(self())
 
@@ -1161,7 +1187,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       assert_receive {:storage_get_called, prefetch_task_pid}, 2000
 
       TestUtils.retry_assert(fn ->
-        assert :sys.get_state(pid).state.prefetch == :running
+        assert {:running, ^prefetch_task_pid, _} = :sys.get_state(pid).state.prefetch
       end)
 
       :sys.replace_state(pid, fn gen_stage_state ->
@@ -1174,7 +1200,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       assert :sys.get_state(pid).state.draining == true
 
       # Only now does the prefetch's download actually complete, landing
-      # {:prefetch_result, {:ok, "h1", _}} after draining has already begun.
+      # {:prefetch_result, self(), {:ok, "h1", _}} after draining has already begun.
       send(prefetch_task_pid, :proceed)
 
       assert_receive {:nacked, "h1"}, 2000
@@ -1192,7 +1218,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
 
       # Blocks until released, so the producer can be killed while this
       # fetch is still genuinely in flight — the scenario djwhitt flagged as
-      # non-blocking on the PR: Task.start/1 is unlinked, so without the
+      # non-blocking on the PR: the worker is unlinked, so without the
       # parent-monitor in maybe_start_prefetch/1, this result would be sent
       # to a dead pid and silently dropped.
       stub(StorageMod, :get, fn _bucket, _key ->
@@ -1330,11 +1356,11 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
     test "nacks a prefetch that lands after receiving stopped instead of loading it" do
       stub_ack_nack(self())
 
-      ok_state = stopped_state(%{prefetch: :running, demand: 5})
+      ok_state = stopped_state(%{prefetch: {:running, self(), make_ref()}, demand: 5})
 
       assert {:noreply, [], new_state} =
                QueueProducer.handle_info(
-                 {:prefetch_result, {:ok, "h3", ["seg"], "0/c.etf"}},
+                 {:prefetch_result, self(), {:ok, "h3", ["seg"], "0/c.etf"}},
                  ok_state
                )
 
@@ -1344,8 +1370,8 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
 
       assert {:noreply, [], error_state} =
                QueueProducer.handle_info(
-                 {:prefetch_result, {:error, "h4", :timeout}},
-                 stopped_state(%{prefetch: :running})
+                 {:prefetch_result, self(), {:error, "h4", :timeout}},
+                 stopped_state(%{prefetch: {:running, self(), make_ref()}})
                )
 
       assert_receive {:nacked, "h4"}
@@ -1353,8 +1379,8 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
 
       assert {:noreply, [], empty_state} =
                QueueProducer.handle_info(
-                 {:prefetch_result, :empty},
-                 stopped_state(%{prefetch: :running})
+                 {:prefetch_result, self(), :empty},
+                 stopped_state(%{prefetch: {:running, self(), make_ref()}})
                )
 
       assert empty_state.prefetch == nil
@@ -1368,11 +1394,11 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       end)
 
       for action <- [:release_nack, :kill_worker] do
-        state = stopped_state(%{prefetch: :running})
+        state = stopped_state(%{prefetch: {:running, self(), make_ref()}})
         result = {:ok, "h1", ["seg"], "0/a.etf"}
 
         assert {:noreply, [], settling} =
-                 QueueProducer.handle_info({:prefetch_result, result}, state)
+                 QueueProducer.handle_info({:prefetch_result, self(), result}, state)
 
         assert {:settling, worker, ref} = settling.prefetch
         assert {:noreply, [], draining} = QueueProducer.prepare_for_draining(settling)
@@ -1403,7 +1429,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
       from = {self(), make_ref()}
 
       for {overrides, expected} <- [
-            {%{prefetch: :running}, false},
+            {%{prefetch: {:running, self(), make_ref()}}, false},
             {%{prefetch: :settlement_failed}, false},
             {%{current: %{handle: "h1", segments: ["seg"]}}, false},
             {%{current: %{handle: "h1", segments: []}}, true},
