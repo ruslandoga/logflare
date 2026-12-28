@@ -33,19 +33,30 @@ defmodule LogflareWeb.Plugs.BufferLimiter do
   end
 
   def call(%{assigns: %{source: %Source{} = source}} = conn, _opts) do
-    if SystemCache.memory_utilization() >= @memory_limit or
-         Backends.cached_local_pending_buffer_full?(source) do
+    if SystemCache.memory_utilization() >= @memory_limit do
       handle_buffer_full(conn, source)
     else
-      conn
+      check_source(conn, source)
     end
   end
 
   defp reduce_declared_source({_token, source}, conn) do
-    if Backends.cached_local_pending_buffer_full?(source) do
-      {:halt, handle_buffer_full(conn, source)}
-    else
-      {:cont, conn}
+    case check_source(conn, source) do
+      %{halted: true} = response -> {:halt, response}
+      conn -> {:cont, conn}
+    end
+  end
+
+  defp check_source(conn, source) do
+    case Backends.buffer_capacity(source) do
+      :available ->
+        conn
+
+      :full ->
+        handle_buffer_full(conn, source)
+
+      {:error, :database_unavailable} ->
+        FallbackController.call(conn, {:error, :buffer_metadata_unavailable})
     end
   end
 

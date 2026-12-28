@@ -1479,4 +1479,15 @@ defmodule Logflare.SourcesTest do
 
     count
   end
+
+  test "a missing cached retention owner falls back to the primary or yields a retryable error" do
+    user = insert(:user)
+    source = %Source{user_id: user.id, bigquery_table_ttl: 7}
+    stub(Users.Cache, :get, fn _ -> nil end)
+    stub(Billing.Cache, :get_plan_by_user, fn _ -> %Logflare.Billing.Plan{} end)
+    assert %Source{retention_days: 7} = Sources.hydrate_retention_days(source)
+
+    assert {:error, :database_unavailable} =
+             Sources.hydrate_retention_days(%{source | user_id: -1})
+  end
 end

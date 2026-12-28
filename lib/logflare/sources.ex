@@ -724,15 +724,25 @@ defmodule Logflare.Sources do
   @spec hydrate_retention_days(Source.t() | nil) ::
           Source.t() | nil | {:error, :database_unavailable}
   def hydrate_retention_days(%Source{} = source) do
-    with %User{} = user <- Users.Cache.get(source.user_id),
+    with %User{} = user <- retention_owner(source.user_id),
          %Plan{} = plan <- Billing.Cache.get_plan_by_user(user) do
       put_retention_days(source, plan)
     else
+      nil -> {:error, :database_unavailable}
       {:error, :database_unavailable} = error -> error
     end
   end
 
   def hydrate_retention_days(nil), do: nil
+
+  defp retention_owner(user_id) do
+    case Users.Cache.get(user_id) do
+      nil -> Repo.with_primary(fn -> Users.get(user_id) end)
+      result -> result
+    end
+  rescue
+    _ in [DBConnection.ConnectionError, Postgrex.Error] -> {:error, :database_unavailable}
+  end
 
   @doc "Same as `put_retention_days/1`, but takes an already-fetched plan to avoid re-fetching it per source."
   @spec put_retention_days(Source.t() | nil, Plan.t()) :: Source.t() | nil
