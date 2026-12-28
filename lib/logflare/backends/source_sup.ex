@@ -131,7 +131,7 @@ defmodule Logflare.Backends.SourceSup do
       |> Enum.reject(&is_nil/1)
       |> Enum.reject(& &1.consolidated_ingest?)
       |> Enum.map(&Backend.child_spec(source, &1))
-      |> Enum.uniq()
+      |> Enum.uniq_by(& &1.id)
 
     children =
       [

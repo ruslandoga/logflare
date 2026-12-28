@@ -144,14 +144,18 @@ defmodule Logflare.Rules do
 
   @doc """
   Deletes a given rule.
-  Atempts to stop the rules associated backend child if SourceSup is started.
+  Stops the backend child only when no direct link or other rule uses it.
   """
   @spec delete_rule(Rule.t()) :: {:ok, Rule.t()}
   def delete_rule(rule) do
-    res = Repo.delete(rule)
-    Cluster.Utils.rpc_multicall(SourceSup, :stop_rule_child, [rule])
+    case Repo.delete(rule) do
+      {:ok, %Rule{backend_id: id} = deleted} = result when not is_nil(id) ->
+        Logflare.Backends.stop_unused_backend_child(deleted.source_id, id)
+        result
 
-    res
+      result ->
+        result
+    end
   end
 
   @doc """
