@@ -129,6 +129,17 @@ defmodule Logflare.AlertingTest do
       assert Alerting.get_alert_query!(alert_query.id).id == alert_query.id
     end
 
+    test "a failed system source rolls back creation and destination links", %{user: user} do
+      backend = insert(:backend, user: user)
+      expect(Sources, :create_alerts_source, fn _ -> {:error, :unavailable} end)
+
+      assert {:error, :unavailable} =
+               Alerting.create_alert_query(user, Map.put(@valid_attrs, :backends, [backend]))
+
+      assert [] = Alerting.list_alert_queries(user)
+      assert [] = Sources.list_system_sources_by_user(user)
+    end
+
     test "create_alert_query/2 provisions the alerts system source", %{user: user} do
       assert {:ok, _} = Alerting.create_alert_query(user, @valid_attrs)
       assert [%{system_source_type: :alerts}] = Sources.list_system_sources_by_user(user)
