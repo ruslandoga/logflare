@@ -86,7 +86,6 @@ defmodule LogflareWeb.AlertsLive do
       |> assign(:query_string, nil)
       |> assign(:show_add_backend_form, false)
       |> assign(:show_execution_history, false)
-      |> assign(:triggering_alert, false)
       |> assign(:pending_job_id, nil)
       |> assign(:modal_results, nil)
       |> assign(:modal_job_id, nil)
@@ -118,7 +117,12 @@ defmodule LogflareWeb.AlertsLive do
            alert <- Repo.preload(alert, user: :team) do
         page_num = String.to_integer(params["page"] || "1")
 
+        pending_job_id =
+          if socket.assigns.alert && socket.assigns.alert.id == alert.id,
+            do: socket.assigns.pending_job_id
+
         socket
+        |> assign(:pending_job_id, pending_job_id)
         |> assign(:alert, alert)
         |> assign(:future_jobs, Alerting.list_future_jobs(alert.id))
         |> assign(:past_jobs_page, paginate_past_jobs(alert.id, page_num))
@@ -134,7 +138,7 @@ defmodule LogflareWeb.AlertsLive do
   end
 
   def handle_params(_params, _uri, socket) do
-    {:noreply, socket}
+    {:noreply, assign(socket, :pending_job_id, nil)}
   end
 
   defp verify_resource_access(%{assigns: %{user: user, alert: alert}}) when alert != nil do
@@ -405,6 +409,11 @@ defmodule LogflareWeb.AlertsLive do
     {:noreply, socket}
   end
 
+  def handle_event("trigger-now", _params, %{assigns: %{pending_job_id: id}} = socket)
+      when not is_nil(id) do
+    {:noreply, socket}
+  end
+
   def handle_event(
         "trigger-now",
         _params,
@@ -414,10 +423,7 @@ defmodule LogflareWeb.AlertsLive do
       {:ok, job} ->
         Process.send_after(self(), {:poll_job, job.id, 0}, @poll_interval)
 
-        {:noreply,
-         socket
-         |> assign(:triggering_alert, true)
-         |> assign(:pending_job_id, job.id)}
+        {:noreply, assign(socket, :pending_job_id, job.id)}
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Failed to enqueue alert job.")}
@@ -466,14 +472,22 @@ defmodule LogflareWeb.AlertsLive do
   end
 
   def handle_event("view-results", %{"job_id" => job_id_str}, socket) do
-    job_id = String.to_integer(job_id_str)
-    job = Enum.find(socket.assigns.past_jobs_page.entries, &(&1.id == job_id))
+    case Enum.find(socket.assigns.past_jobs_page.entries, &(to_string(&1.id) == job_id_str)) do
+      nil ->
+        {:noreply,
+         put_flash(
+           socket,
+           :info,
+           "This execution is no longer on the page. Refresh the history and try again."
+         )}
 
-    {:noreply,
-     socket
-     |> assign(:modal_results, get_in(job.meta, ["result", "rows"]))
-     |> assign(:modal_job_id, job_id)
-     |> assign(:modal_node, List.first(job.attempted_by || []))}
+      job ->
+        {:noreply,
+         socket
+         |> assign(:modal_results, get_in(job.meta, ["result", "rows"]))
+         |> assign(:modal_job_id, job.id)
+         |> assign(:modal_node, List.first(job.attempted_by || []))}
+    end
   end
 
   def handle_event("navigate-page", page_str, %{assigns: %{alert: alert, team: team}} = socket)
@@ -505,6 +519,11 @@ defmodule LogflareWeb.AlertsLive do
     {:noreply, assign(socket, :query_string, query_string)}
   end
 
+  def handle_info({:poll_job, job_id, _attempt}, %{assigns: %{pending_job_id: pending}} = socket)
+      when job_id != pending or is_nil(pending) do
+    {:noreply, socket}
+  end
+
   def handle_info({:poll_job, job_id, attempt}, %{assigns: %{alert: alert}} = socket)
       when attempt < @poll_max_attempts do
     job = Repo.get(Oban.Job, job_id)
@@ -514,7 +533,6 @@ defmodule LogflareWeb.AlertsLive do
 
       {:noreply,
        socket
-       |> assign(:triggering_alert, false)
        |> assign(:pending_job_id, nil)
        |> assign(:future_jobs, Alerting.list_future_jobs(alert.id, replica?: false))
        |> assign(:past_jobs_page, paginate_past_jobs(alert.id, current_page, replica?: false))}
@@ -527,7 +545,6 @@ defmodule LogflareWeb.AlertsLive do
   def handle_info({:poll_job, _job_id, _attempt}, socket) do
     {:noreply,
      socket
-     |> assign(:triggering_alert, false)
      |> assign(:pending_job_id, nil)
      |> put_flash(:warning, "Alert job is taking longer than expected. Check back later.")}
   end
