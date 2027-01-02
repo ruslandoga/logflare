@@ -326,6 +326,16 @@ defmodule LogflareWeb.EndpointsVersionsLive do
      |> put_flash(:error, "Unable to restore endpoint version.")}
   end
 
+  # Restoring a version resets the list while a previous page may still be in flight.
+  # A subsequent load uses the same async name, so LiveView discards the older reply.
+  def handle_async(
+        :load_more_versions,
+        _result,
+        %{assigns: %{load_more_versions: %AsyncResult{loading: nil}}} = socket
+      ) do
+    {:noreply, socket}
+  end
+
   def handle_async(:load_more_versions, {:ok, {versions, next_cursor_id}}, socket) do
     {:noreply,
      socket
