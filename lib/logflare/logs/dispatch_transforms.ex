@@ -183,7 +183,13 @@ defmodule Logflare.Logs.DispatchTransforms do
     source
     |> parse_key_values()
     |> parse_drop_fields()
+    |> parse_message_keys()
   end
+
+  defp parse_message_keys(%Source{custom_event_message_keys_parsed: nil} = source),
+    do: Source.parse_custom_event_message_keys(source)
+
+  defp parse_message_keys(source), do: source
 
   @spec parse_copy_fields(Source.t()) :: Source.t()
   defp parse_copy_fields(%Source{transform_copy_fields_parsed: nil} = source),
