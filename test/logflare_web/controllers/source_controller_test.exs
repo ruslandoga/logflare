@@ -366,6 +366,38 @@ defmodule LogflareWeb.SourceControllerTest do
       [conn: conn, free_user: free_user]
     end
 
+    test "checks BigQuery only on request and shows its answer next to the saved setting", %{
+      conn: conn,
+      free_user: user
+    } do
+      source = insert(:source, user: user, bigquery_table_ttl: 2)
+      conn = login_user(conn, user)
+
+      expect(Logflare.Google.BigQuery, :get_table, fn table ->
+        assert table.token == source.token
+        assert table.user_id == user.id
+        {:ok, %{timePartitioning: %{expirationMs: "604800000"}}}
+      end)
+
+      page = conn |> get(~p"/sources/#{source}/edit") |> html_response(200)
+      assert page =~ "Check partition expiration in BigQuery"
+      refute page =~ "BigQuery reports"
+
+      result = conn |> get(~p"/sources/#{source}/edit?check_retention=true") |> html_response(200)
+      assert result =~ "BigQuery retention · 2 days (saved)"
+      assert result =~ "BigQuery reports a partition expiration of 7 days."
+    end
+
+    test "checking another owner's source does not read BigQuery", %{conn: conn, free_user: user} do
+      other = insert(:source, user: insert(:user))
+      reject(&Logflare.Google.BigQuery.get_table/1)
+
+      conn
+      |> login_user(user)
+      |> get(~p"/sources/#{other}/edit?check_retention=true")
+      |> html_response(404)
+    end
+
     test "monitoring labels help describes the exclude bytes directive", %{
       conn: conn,
       free_user: user
@@ -452,7 +484,7 @@ defmodule LogflareWeb.SourceControllerTest do
       |> assert_has("form")
       |> assert_has("input[name='source[retention_days]'][placeholder='3']")
       |> fill_in("Source Name", with: "MyApp.Logs")
-      |> fill_in("Backend TTL", with: "2")
+      |> fill_in("BigQuery retention (days)", with: "2")
       |> submit()
       |> assert_path(~p"/sources/*", query_params: %{new: true})
 
@@ -536,7 +568,7 @@ defmodule LogflareWeb.SourceControllerTest do
       |> login_user(user)
       |> visit(~p"/sources/new")
       |> fill_in("Source Name", with: "MyApp.OverLimit")
-      |> fill_in("Backend TTL", with: "4")
+      |> fill_in("BigQuery retention (days)", with: "4")
       |> submit()
       |> assert_path(~p"/sources")
       |> assert_has(".help-block", text: "ttl is over your plan limit")

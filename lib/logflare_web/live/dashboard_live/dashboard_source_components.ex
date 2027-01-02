@@ -146,8 +146,8 @@ defmodule LogflareWeb.DashboardLive.DashboardSourceComponents do
         <span :if={@metrics.rejected == 0} id={metric_id(@source, "rejected")}>{@metrics.rejected}</span>
       </.metric>
 
-      <.metric>
-        ttl: {@source.retention_days} {if(@source.retention_days == 1, do: "day", else: "days")}
+      <.metric :if={Backends.bigquery_default_backend?()}>
+        {LogflareWeb.Helpers.SourceRetention.setting(@source)}
       </.metric>
     </div>
     """
