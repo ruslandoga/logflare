@@ -60,7 +60,7 @@ defmodule Logflare.ContextCache.Supervisor do
       end
 
     caches ++
-      [RecordUsages.Cache, RecordUsages.Writer] ++
+      [RecordUsages.Cache] ++
       List.wrap(maybe_transaction_broadcaster) ++
       List.wrap(maybe_cainophile) ++
       List.wrap(maybe_busters)

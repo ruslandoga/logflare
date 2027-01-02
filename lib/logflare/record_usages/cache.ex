@@ -1,79 +1,70 @@
 defmodule Logflare.RecordUsages.Cache do
   @moduledoc """
-  Buffers usage timestamps in Cachex on this node. Timestamps are UTC Unix seconds.
-
-  A writer queues up timestamps and periodically writes to Cachex.
-  Restarting the node loses pending samples. Values already in Cachex remain.
-
-  Cachex timestamps are periodically persited to the database.
+  Holds the latest UTC Unix second for each resource on this node.
+  The supervised process owns the table. Requests update it directly and
+  never wait for a worker or for a database write.
   """
 
-  use Logflare.Cache
-
-  import Cachex.Spec, only: [hook: 1]
-
-  alias Logflare.Cache.CachexOps
-  alias Logflare.RecordUsages.Writer
+  use GenServer
 
   @type key :: {module(), pos_integer()}
   @type snapshot :: [{key(), integer()}]
 
-  @spec child_spec(term()) :: Supervisor.child_spec()
-  def child_spec(_options) do
-    hooks = if CachexOps.stats_enabled?(), do: [hook(module: Cachex.Stats)], else: []
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
-    Supervisor.child_spec({Cachex, name: __MODULE__, ordered: true, hooks: hooks}, id: __MODULE__)
+  @impl true
+  def init(_opts) do
+    :ets.new(__MODULE__, [:named_table, :public, read_concurrency: true, write_concurrency: :auto])
+
+    {:ok, nil}
   end
 
   @spec record(key(), integer()) :: :ok
   def record(key, timestamp) do
-    case Cachex.get(__MODULE__, key) do
-      {:ok, previous} when is_integer(previous) and previous >= timestamp ->
-        :ok
-
-      {:ok, _} ->
-        Writer.record(key, timestamp)
-
-      {:error, _reason} ->
-        :ok
-    end
-
-    :ok
+    keep_latest(key, timestamp)
   rescue
+    # Usage is best effort. Authentication must work while the owner restarts.
     ArgumentError -> :ok
   end
 
-  @spec snapshot(drain: boolean()) :: snapshot()
-  def snapshot(opts \\ []) do
-    if Keyword.get(opts, :drain, true), do: Writer.drain()
+  defp keep_latest(key, timestamp) do
+    case :ets.lookup(__MODULE__, key) do
+      [{_, previous}] when previous >= timestamp ->
+        :ok
 
-    __MODULE__
-    |> Cachex.stream!(Cachex.Query.build(output: {:key, :value}))
-    |> Enum.to_list()
+      [] ->
+        if :ets.insert_new(__MODULE__, {key, timestamp}),
+          do: :ok,
+          else: keep_latest(key, timestamp)
+
+      [row] ->
+        # A flush or another request may already have replaced the observed row.
+        case :ets.select_replace(__MODULE__, [{row, [], [{:const, {key, timestamp}}]}]) do
+          1 -> :ok
+          0 -> keep_latest(key, timestamp)
+        end
+    end
   end
+
+  @spec snapshot() :: snapshot()
+  def snapshot, do: :ets.tab2list(__MODULE__)
 
   @spec acknowledge(snapshot()) :: :ok
   def acknowledge(entries) do
-    Enum.each(entries, &acknowledge_entry/1)
+    # A newer timestamp for the same key still needs to be flushed.
+    Enum.each(entries, &:ets.delete_object(__MODULE__, &1))
   end
 
-  @impl Logflare.Cache
   @spec reset() :: :ok
   def reset do
-    Writer.drain()
-    CachexOps.reset(__MODULE__)
+    :ets.delete_all_objects(__MODULE__)
+    :ok
   end
 
-  @spec acknowledge_entry({key(), integer()}) :: :ok
-  defp acknowledge_entry({key, timestamp}) do
-    {:ok, _} =
-      Cachex.transaction(__MODULE__, [key], fn cache ->
-        case Cachex.get!(cache, key) do
-          ^timestamp -> Cachex.del!(cache, key)
-          _ -> false
-        end
-      end)
-
-    :ok
+  def stats do
+    case :ets.info(__MODULE__) do
+      :undefined -> nil
+      info -> %{rows: info[:size], bytes: info[:memory] * :erlang.system_info(:wordsize)}
+    end
   end
 end

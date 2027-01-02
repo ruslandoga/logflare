@@ -9,35 +9,27 @@ defmodule Logflare.RecordUsages.SyncWorkerTest do
   alias Logflare.RecordUsages.Cache
   alias Logflare.RecordUsages.RecordUsage
   alias Logflare.RecordUsages.SyncWorker
-  alias Logflare.RecordUsages.Writer
   alias Logflare.User
   alias Logflare.Users
 
-  test "periodic flush persists completed usage without waiting for pending writes" do
+  test "periodic flush persists the latest timestamp" do
     token = insert(:access_token)
     key = {OauthAccessToken, token.id}
     timestamp = 1_767_225_600
     Cache.record(key, timestamp)
     assert Cache.snapshot() == [{key, timestamp}]
-    writer = Process.whereis(Writer)
-
-    on_exit(fn ->
-      :sys.resume(writer)
-      Cache.reset()
-    end)
-
-    :sys.suspend(writer)
     Cache.record(key, timestamp + 19)
     start_supervised!({SyncWorker, interval: 20})
 
     TestUtils.retry_assert(fn ->
-      assert %{last_used_at: ~U[2026-01-01 00:00:00Z]} =
+      assert %{last_used_at: ~U[2026-01-01 00:00:19Z]} =
                RecordUsages.get(OauthAccessToken, token.id)
+
+      assert Cache.snapshot() == []
     end)
 
     stop_supervised!(SyncWorker)
-    :sys.resume(writer)
-    assert Cache.snapshot() == [{key, timestamp + 19}]
+    assert Cache.snapshot() == []
   end
 
   test "a failed local flush is retried after the worker restarts without losing usage" do
