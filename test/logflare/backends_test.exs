@@ -2010,6 +2010,7 @@ defmodule Logflare.BackendsTest do
       backend = insert(:backend, user: user)
       insert(:rule, source: source, backend: backend)
       start_supervised!({SourceSup, source})
+      assert :ok = SourceSup.stop_backend_child(source, backend)
       stub(Backends.Cache, :get_backend, fn _id -> nil end)
       state = %{source_id: source.id, interval: :timer.minutes(10)}
 

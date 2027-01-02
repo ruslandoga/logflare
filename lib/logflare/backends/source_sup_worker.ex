@@ -29,34 +29,30 @@ defmodule Logflare.Backends.SourceSupWorker do
   end
 
   defp do_check(nil), do: :noop
+  defp do_check({:error, :database_unavailable}), do: :noop
 
   defp do_check(source) do
     backends = Backends.list_backends(source_id: source.id)
-    rules = Rules.list_rules_with_backend(source)
+    attached = MapSet.new(backends, & &1.id)
+    rules = Map.new(Rules.list_rules_with_backend(source), &{&1.backend_id, &1})
+    via = Backends.via_source(source, SourceSup)
 
-    # start rules source-backends
-    rules_backend_ids =
-      for rule <- rules, into: MapSet.new() do
-        SourceSup.start_rule_child(rule)
-        rule.backend_id
-      end
+    running =
+      for {{_mod, _source_id, id}, _, _, _} <- Supervisor.which_children(via),
+          not is_nil(id),
+          into: MapSet.new(),
+          do: id
 
-    # start attached source-backends
-    for backend <- backends do
+    for backend <- backends, backend.id not in running do
       SourceSup.start_backend_child(source, backend)
     end
 
-    via = Backends.via_source(source, Backends.SourceSup)
+    for {id, rule} <- rules, id not in running, id not in attached do
+      SourceSup.start_rule_child(rule)
+    end
 
-    # stop stale rule source-backends
-    attached_backend_ids = MapSet.new(backends, fn backend -> backend.id end)
-
-    backend_ids = MapSet.union(rules_backend_ids, attached_backend_ids)
-
-    for {{_mod, _source_id, backend_id}, _, _, _} <- Supervisor.which_children(via),
-        backend_id not in backend_ids,
-        backend_id do
-      SourceSup.stop_backend_child(source, backend_id)
+    for id <- running, id not in attached, not Map.has_key?(rules, id) do
+      SourceSup.stop_backend_child(source, id)
     end
   end
 end
