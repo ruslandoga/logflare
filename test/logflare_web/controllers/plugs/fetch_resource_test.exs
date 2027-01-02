@@ -18,6 +18,17 @@ defmodule LogflareWeb.Plugs.FetchResourceTest do
       {:ok, source: source}
     end
 
+    test "an ordinary source keeps its name when the alerts source exists", %{user: user} do
+      regular = insert(:source, user: user, name: "system.alerts")
+      assert {:ok, _} = Logflare.Sources.create_alerts_source(user.id)
+
+      conn =
+        build_conn(:post, "/logs", %{"source_name" => "system.alerts"})
+        |> assign(:user, user)
+
+      assert_plug_call_works_for_source(conn, regular.id)
+    end
+
     test "fetches a source by name", %{source: %Source{id: id, name: name}, user: user} do
       conn =
         build_conn(:post, "/logs", %{"source_name" => name})

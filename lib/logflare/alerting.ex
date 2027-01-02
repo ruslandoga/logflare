@@ -126,16 +126,18 @@ defmodule Logflare.Alerting do
   def create_alert_query(%User{} = user, attrs \\ %{}) do
     backends = Map.get(attrs, :backends) || Map.get(attrs, "backends")
 
-    with {:ok, alert_query} <-
-           user
-           |> Ecto.build_assoc(:alert_queries)
-           |> Repo.preload(:user)
-           |> AlertQuery.changeset(attrs)
-           |> put_backends(backends)
-           |> Repo.insert(),
-         {:ok, _source} <- Sources.create_alerts_source(user.id) do
-      {:ok, alert_query}
-    end
+    Repo.transact(fn ->
+      with {:ok, alert_query} <-
+             user
+             |> Ecto.build_assoc(:alert_queries)
+             |> Repo.preload(:user)
+             |> AlertQuery.changeset(attrs)
+             |> put_backends(backends)
+             |> Repo.insert(),
+           {:ok, _source} <- Sources.create_alerts_source(user.id) do
+        {:ok, alert_query}
+      end
+    end)
   end
 
   @doc """
