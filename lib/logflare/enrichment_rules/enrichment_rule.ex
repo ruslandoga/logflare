@@ -14,7 +14,7 @@ defmodule Logflare.EnrichmentRules.EnrichmentRule do
 
   alias Logflare.Sources.Source
 
-  @reserved_heads ~w(id event_message timestamp)
+  @reserved_heads ~w(id event_message message timestamp)
   @value_predicates ~w(equals not_equals)
   @numeric_predicates ~w(greater_than less_than)
   @list_predicates ~w(in not_in)
