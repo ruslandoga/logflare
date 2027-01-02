@@ -491,10 +491,8 @@ defmodule Logflare.SingleTenant do
     seed_user = if default_user, do: :ok
     seed_plan = if default_plan, do: :ok
 
-    seed_sources =
-      if default_user && not Enum.empty?(Sources.list_sources_by_user(default_user)) do
-        :ok
-      end
+    seeded = seeded_sources(default_user)
+    seed_sources = if seeded != [], do: :ok
 
     seed_endpoints =
       if default_user && not Enum.empty?(Endpoints.list_endpoints_by(user_id: default_user.id)) do
@@ -502,12 +500,7 @@ defmodule Logflare.SingleTenant do
       end
 
     source_schemas_updated =
-      cond do
-        not bigquery_backend?() -> :ok
-        # for mocking, use full qualified function name
-        __MODULE__.supabase_mode_source_schemas_updated?() -> :ok
-        true -> nil
-      end
+      if not bigquery_backend?() or seeded_schemas_ready?(seeded), do: :ok
 
     %{
       seed_user: seed_user,
@@ -553,23 +546,26 @@ defmodule Logflare.SingleTenant do
   def default_clickhouse_backend?(%Backend{}), do: false
 
   def supabase_mode_source_schemas_updated? do
-    user = get_default_user()
+    get_default_user() |> seeded_sources() |> seeded_schemas_ready?()
+  end
 
-    if user do
-      sources = Sources.list_sources_by_user(user)
+  defp seeded_sources(nil), do: []
 
-      checks =
-        for source <- sources,
-            source.name in @source_names,
-            source_schema = SourceSchemas.Cache.get_source_schema_by(source_id: source.id),
-            source_schema != nil do
-          length(source_schema.bigquery_schema.fields) > 3
-        end
+  defp seeded_sources(user) do
+    user
+    |> Sources.list_sources_by_user()
+    |> Enum.filter(&(&1.name in @source_names))
+  end
 
-      !!Enum.empty?(checks) and !!Enum.empty?(sources) and Enum.all?(checks)
-    else
-      false
-    end
+  defp seeded_schemas_ready?([]), do: false
+
+  defp seeded_schemas_ready?(seeded) do
+    Enum.all?(seeded, fn source ->
+      case SourceSchemas.Cache.get_source_schema_by(source_id: source.id) do
+        %{bigquery_schema: %{fields: fields}} when is_list(fields) -> length(fields) > 3
+        _ -> false
+      end
+    end)
   end
 
   # Read a source ingest sample json file
