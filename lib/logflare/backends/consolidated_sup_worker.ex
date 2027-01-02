@@ -119,16 +119,16 @@ defmodule Logflare.Backends.ConsolidatedSupWorker do
   @spec reconcile() :: :ok
   defp reconcile do
     expected = expected_backends()
-    running = MapSet.new(ConsolidatedSup.list_pipelines(), fn {id, _pid} -> id end)
+    running = Map.new(ConsolidatedSup.list_pipelines())
 
-    for {id, backend} <- expected, id not in running do
+    for {id, backend} <- expected, not Map.has_key?(running, id) do
       safely("Failed to start consolidated pipeline", id, fn ->
         Backends.maybe_start_consolidated_pipeline(backend)
       end)
     end
 
-    for id <- running, not Map.has_key?(expected, id) do
-      safely("Failed to stop consolidated pipeline", id, fn -> stop_pipeline(id) end)
+    for {id, pid} <- running, not Map.has_key?(expected, id) do
+      safely("Failed to stop consolidated pipeline", id, fn -> stop_pipeline(id, pid) end)
     end
 
     :ok
@@ -158,14 +158,14 @@ defmodule Logflare.Backends.ConsolidatedSupWorker do
     end
   end
 
-  @spec stop_pipeline(integer()) :: :ok | {:error, :not_found}
-  defp stop_pipeline(backend_id) do
+  @spec stop_pipeline(integer(), pid()) :: :ok | {:error, :not_found}
+  defp stop_pipeline(backend_id, pid) do
     reason =
       if Backends.Cache.get_backend(backend_id),
         do: "no longer supports consolidated ingest",
         else: "backend no longer exists"
 
     Logger.info("Stopping consolidated pipeline: #{reason}", backend_id: backend_id)
-    ConsolidatedSup.stop_pipeline(backend_id)
+    ConsolidatedSup.stop_pipeline(pid)
   end
 end
