@@ -198,13 +198,10 @@ defmodule Logflare.Sources.Source.BigQuery.Pipeline do
   defp finalize_acked_events({sid, bid} = queues_key, successful) do
     record? = bid == nil and should_record_recent?(sid)
 
-    successful
-    |> Enum.reduce(%{}, fn %{data: %LogEventPointer{} = pointer}, counts ->
+    IngestEventQueue.finish_claims(successful, fn %{data: %LogEventPointer{} = pointer} ->
       if record?, do: record_recent_copy(queues_key, pointer)
-      IngestEventQueue.delete_id(pointer.tid, pointer.gen_event_id)
-      Map.update(counts, pointer.spool_handle, 1, &(&1 + 1))
+      pointer
     end)
-    |> Enum.each(fn {handle, count} -> SpoolAck.ack(handle, count) end)
   end
 
   defp record_recent_copy(queues_key, %LogEventPointer{} = pointer) do
@@ -657,12 +654,7 @@ defmodule Logflare.Sources.Source.BigQuery.Pipeline do
   defp drop_pointers(pointers, reason) do
     Logger.warning("Dropping #{length(pointers)} BigQuery events: #{reason}")
 
-    pointers
-    |> Enum.reduce(%{}, fn pointer, counts ->
-      IngestEventQueue.delete_id(pointer.tid, pointer.gen_event_id)
-      Map.update(counts, pointer.spool_handle, 1, &(&1 + 1))
-    end)
-    |> Enum.each(fn {handle, count} -> SpoolAck.ack(handle, count) end)
+    IngestEventQueue.finish_claims(pointers)
   end
 
   # Emit per-event ingest telemetry from handle_batch, where the full LogEvent is
