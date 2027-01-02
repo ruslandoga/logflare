@@ -222,6 +222,7 @@ Create the ClickHouse database before starting Logflare. Logflare creates the ta
 | --- | --- | --- |
 | `CLICKHOUSE_BACKEND_URL` | Required for ClickHouse | HTTP or HTTPS URL including the database, for example `http://clickhouse:8123/logflare` without credentials or `https://username:password@clickhouse:8443/logflare` with credentials. If you omit the port, reads and writes use `8123` for HTTP or `8443` for HTTPS. |
 | `CLICKHOUSE_BACKEND_POOL_SIZE` | `50` | Size of the default read pool. This does not change ingestion pools. |
+| `CLICKHOUSE_BACKEND_MAX_EVENT_AGE_HOURS` | `24` | Maximum event age in hours. Set a longer window for historical imports. Zero disables the filter. Check stale-event drops separately from the HTTP acceptance count. |
 | `LOGFLARE_CLICKHOUSE_TABLE_SUFFIX` | `default` | Suffix shared by `otel_logs_default`, `otel_metrics_default`, and `otel_traces_default`. Use 1 to 186 ASCII letters, digits, or underscores. Invalid suffixes prevent startup. |
 
 ## Primary Database URL
