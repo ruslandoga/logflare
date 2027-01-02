@@ -48,7 +48,18 @@ defmodule Logflare.Sources do
   def list_sources_by_user(user_id) when is_integer(user_id) do
     from(s in Source, where: s.user_id == ^user_id)
     |> Repo.all()
-    |> Enum.map(&put_retention_days/1)
+    |> put_owner_retention_days()
+  end
+
+  defp put_owner_retention_days([]), do: []
+
+  defp put_owner_retention_days([%Source{user_id: user_id} | _] = sources) do
+    with %User{} = user <- Users.Cache.get(user_id),
+         %Plan{} = plan <- Billing.Cache.get_plan_by_user(user) do
+      Enum.map(sources, &put_retention_days(&1, plan))
+    else
+      _ -> sources
+    end
   end
 
   @spec list_source_catalog_by_user(pos_integer()) :: [Source.t()]
@@ -89,7 +100,7 @@ defmodule Logflare.Sources do
       where: s.user_id == ^user_id and s.system_source == true
     )
     |> Repo.all()
-    |> Enum.map(&put_retention_days/1)
+    |> put_owner_retention_days()
   end
 
   @doc """
@@ -298,14 +309,13 @@ defmodule Logflare.Sources do
   @doc """
   Retrieves a source by keyword, with `{:error, :not_found}` if not found.
   """
-  @spec fetch_source_by(keyword()) :: {:ok, Source.t()} | {:error, :not_found}
+  @spec fetch_source_by(keyword()) ::
+          {:ok, Source.t()} | {:error, :not_found | :database_unavailable}
   def fetch_source_by(kw) do
-    source = get_by(kw)
-
-    if source do
-      {:ok, source}
-    else
-      {:error, :not_found}
+    case get_by(kw) do
+      %Source{} = source -> {:ok, source}
+      nil -> {:error, :not_found}
+      {:error, :database_unavailable} = error -> error
     end
   end
 
