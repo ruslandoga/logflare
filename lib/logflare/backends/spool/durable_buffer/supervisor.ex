@@ -48,18 +48,20 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Supervisor do
   def child_spec(_opts) do
     spool_config = Application.get_env(:logflare, :spool, [])
 
+    partitions = Keyword.get_lazy(spool_config, :partitions, &System.schedulers_online/0)
+
     Supervisor.child_spec(
       {DurableBuffer,
        name: name(),
-       backend: backend_spec(spool_config),
-       partitions: Keyword.get_lazy(spool_config, :partitions, &System.schedulers_online/0),
+       backend: backend_spec(spool_config, partitions),
+       partitions: partitions,
        max_batch_bytes: Keyword.get(spool_config, :max_batch_bytes, @default_max_batch_bytes),
        flush_delay_ms: Keyword.get(spool_config, :flush_delay_ms, @default_flush_delay_ms)},
       id: __MODULE__
     )
   end
 
-  defp backend_spec(spool_config) do
+  defp backend_spec(spool_config, partitions) do
     cloud = cloud_backend_spec(spool_config)
 
     case Keyword.get(spool_config, :buffer, :wal) do
@@ -68,7 +70,7 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Supervisor do
 
       :wal ->
         opts =
-          [wal_dir: wal_dir(spool_config), inner_backend: cloud]
+          [wal_dir: wal_dir(spool_config), inner_backend: cloud, partitions: partitions]
           |> maybe_put(:worker_count, spool_config[:wal_worker_count])
           |> maybe_put(:max_batch_bytes, spool_config[:wal_max_batch_bytes])
           |> maybe_put(:max_rotation_interval_ms, spool_config[:wal_max_rotation_interval_ms])
