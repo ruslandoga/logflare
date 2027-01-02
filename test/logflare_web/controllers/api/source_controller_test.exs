@@ -389,6 +389,23 @@ defmodule LogflareWeb.Api.SourceControllerTest do
   describe "transformations" do
   end
 
+  test "PATCH of another field does not save the displayed retention default", %{
+    conn: conn,
+    user: user,
+    sources: [source | _]
+  } do
+    assert is_nil(source.bigquery_table_ttl)
+
+    conn
+    |> add_access_token(user, "private")
+    |> patch("/api/sources/#{source.token}", %{description: "new description"})
+    |> response(204)
+
+    saved = Logflare.Repo.reload!(source)
+    assert saved.description == "new description"
+    assert is_nil(saved.bigquery_table_ttl)
+  end
+
   describe "retention_days" do
     setup do
       Logflare.Google.BigQuery

@@ -394,34 +394,55 @@ defmodule Logflare.Sources.Source do
 
   defp reserved_drop_field_heads(_config), do: []
 
+  # A hydrated retention_days can be the plan default. Only submitted keys change the override.
   defp put_source_ttl_change(changeset) do
-    value = get_field(changeset, :retention_days)
-    put_change(changeset, :bigquery_table_ttl, value)
-  end
-
-  def validate_source_ttl(changeset, source) do
-    if source.user_id do
-      user = Users.get(source.user_id)
-      plan = Billing.get_plan_by_user(user)
-
-      validate_change(changeset, :retention_days, fn :retention_days, ttl ->
-        days = round(plan.limit_source_ttl / :timer.hours(24))
-
-        cond do
-          user.bigquery_project_id != GCPConfig.default_project_id() ->
-            []
-
-          ttl > days ->
-            [retention_days: "ttl is over your plan limit"]
-
-          true ->
-            []
+    case changeset.params do
+      %{"retention_days" => _, "bigquery_table_ttl" => _} ->
+        if get_field(changeset, :retention_days) == get_field(changeset, :bigquery_table_ttl) do
+          changeset
+        else
+          add_error(changeset, :retention_days, "must match bigquery_table_ttl")
         end
-      end)
-    else
-      changeset
+
+      %{"retention_days" => _} ->
+        put_change(changeset, :bigquery_table_ttl, get_field(changeset, :retention_days))
+
+      %{"bigquery_table_ttl" => _} ->
+        put_change(changeset, :retention_days, get_field(changeset, :bigquery_table_ttl))
+
+      _ ->
+        changeset
     end
   end
+
+  # Reapplying a previously saved value must respect the current plan.
+  def validate_source_ttl(%{params: params} = changeset, source)
+      when is_map_key(params, "retention_days") or is_map_key(params, "bigquery_table_ttl") do
+    ttl = get_field(changeset, :bigquery_table_ttl)
+
+    cond do
+      not changeset.valid? or is_nil(ttl) ->
+        changeset
+
+      ttl < 0 ->
+        add_error(changeset, :retention_days, "must be zero or greater")
+
+      is_nil(source.user_id) ->
+        changeset
+
+      true ->
+        user = Users.get(source.user_id)
+
+        if user.bigquery_project_id == GCPConfig.default_project_id() and
+             ttl > round(Billing.get_plan_by_user(user).limit_source_ttl / :timer.hours(24)) do
+          add_error(changeset, :retention_days, "ttl is over your plan limit")
+        else
+          changeset
+        end
+    end
+  end
+
+  def validate_source_ttl(changeset, _source), do: changeset
 
   defp normalize_and_validate_labels(%_{changes: changes} = changeset)
        when not is_map_key(changes, :labels), do: changeset
