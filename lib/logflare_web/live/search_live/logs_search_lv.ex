@@ -645,7 +645,7 @@ defmodule LogflareWeb.Source.SearchLV do
       if period do
         Rules.put_chart_period(lql_list, String.to_existing_atom(period))
       else
-        lql_list |> maybe_adjust_chart_period()
+        maybe_adjust_chart_period(lql_list, :auto)
       end
 
     qs = Lql.encode!(lql_list)
@@ -1447,20 +1447,18 @@ defmodule LogflareWeb.Source.SearchLV do
   @doc """
   Adjusts the chart period in LQL rules when the number of chart ticks would exceed the maximum or be zero.
 
-  Does nothing if the ChartRule is already valid, or if the ChartRule is not present.
+  Preserves a valid interval unless the date picker requests automatic zoom.
   """
 
-  @spec maybe_adjust_chart_period(Rules.lql_rules()) :: Rules.lql_rules()
-  def maybe_adjust_chart_period(lql_rules) do
+  @spec maybe_adjust_chart_period(Rules.lql_rules(), :preserve | :auto) :: Rules.lql_rules()
+  def maybe_adjust_chart_period(lql_rules, mode \\ :preserve) do
     max_ticks = SearchOperations.max_chart_ticks()
 
     with [%FilterRule{values: [min_ts, max_ts]}] <-
            Rules.get_timestamp_filters(lql_rules),
          %ChartRule{} = chart_rule <- Rules.get_chart_rule(lql_rules),
-         false <-
-           ChartUtils.get_number_of_chart_ticks(min_ts, max_ts, chart_rule.period) in [
-             1..max_ticks
-           ] do
+         ticks = ChartUtils.get_number_of_chart_ticks(min_ts, max_ts, chart_rule.period),
+         true <- mode == :auto or ticks not in 1..max_ticks do
       period = ChartUtils.calculate_minimum_required_period(min_ts, max_ts, max_ticks)
 
       Rules.put_chart_period(lql_rules, period)
