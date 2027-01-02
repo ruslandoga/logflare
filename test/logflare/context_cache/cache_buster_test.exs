@@ -228,12 +228,36 @@ defmodule Logflare.ContextCache.CacheBusterTest do
              {:cached, other.value}
   end
 
+  test "key_values WAL moves invalidate the previous lookup and any cached miss at the destination",
+       %{user: user} do
+    other = insert(:user)
+    old = %{"user_id" => to_string(user.id), "key" => "proj"}
+    KeyValues.KeyFilter.rebuild(1, &KeyValues.KeyFilter.add_all(&1, [{user.id, "proj"}]))
+    on_exit(&KeyValues.KeyFilter.clear/0)
+
+    for {user_id, key} <- [{user.id, "renamed"}, {other.id, "proj"}] do
+      Cachex.put!(KeyValues.Cache, {:lookup, [user.id, "proj", nil]}, {:cached, %{"org" => "a"}})
+      Cachex.put!(KeyValues.Cache, {:lookup, [user_id, key, nil]}, {:cached, nil})
+      assert {:ok, "a"} = KeyValues.Cache.lookup_cached(user.id, "proj", "org")
+
+      bust_records(%UpdatedRecord{
+        relation: {"public", "key_values"},
+        old_record: old,
+        record: %{"user_id" => to_string(user_id), "key" => key}
+      })
+
+      assert :miss = KeyValues.Cache.lookup_cached(user.id, "proj", nil)
+      assert :miss = KeyValues.Cache.lookup_cached(user.id, "proj", "org")
+      assert :miss = KeyValues.Cache.lookup_cached(user_id, key, nil)
+    end
+  end
+
   test "key_values WAL inserts and updates mark the key as existing", %{user: user} do
     row = %{"id" => "1", "user_id" => Integer.to_string(user.id), "key" => "proj"}
 
-    for change <- [NewRecord, UpdatedRecord] do
+    for change <- [%NewRecord{}, %UpdatedRecord{}, %UpdatedRecord{old_record: row}] do
       assert [{KeyValues, [user_id: user.id, key: "proj", exists: true]}] ==
-               bust_records(struct(change, relation: {"public", "key_values"}, record: row))
+               bust_records(%{change | relation: {"public", "key_values"}, record: row})
     end
   end
 

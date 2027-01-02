@@ -496,10 +496,20 @@ defmodule Logflare.ContextCache.CacheBuster do
 
   defp handle_record(%UpdatedRecord{
          relation: {_schema, "key_values"},
-         record: %{"user_id" => uid, "key" => key}
+         record: %{"user_id" => uid, "key" => key},
+         old_record: old_record
        })
        when is_binary(uid) and is_binary(key) do
-    {KeyValues, [user_id: String.to_integer(uid), key: key, exists: true]}
+    current = {KeyValues, [user_id: String.to_integer(uid), key: key, exists: true]}
+
+    case old_record do
+      %{"user_id" => old_uid, "key" => old_key}
+      when is_binary(old_uid) and is_binary(old_key) and (old_uid != uid or old_key != key) ->
+        [{KeyValues, [user_id: String.to_integer(old_uid), key: old_key]}, current]
+
+      _ ->
+        current
+    end
   end
 
   defp handle_record(%NewRecord{
