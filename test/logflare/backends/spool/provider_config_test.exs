@@ -59,10 +59,11 @@ defmodule Logflare.Backends.Spool.ProviderConfigTest do
       assert ProviderConfig.resolve_queue_ref([], SQS) == nil
     end
 
-    test "returns nil when resolution fails" do
+    test "preserves a configured queue name when resolution fails" do
       stub(ExAws, :request, fn _op, _opts -> {:error, {:http_error, 404, "not found"}} end)
 
-      assert ProviderConfig.resolve_queue_ref([queue_name: "logflare-spool"], SQS) == nil
+      assert ProviderConfig.resolve_queue_ref([queue_name: "logflare-spool"], SQS) ==
+               {:unresolved, "logflare-spool"}
     end
   end
 end

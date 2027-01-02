@@ -53,7 +53,7 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.Cloud do
     body = IO.iodata_to_binary(batch)
     emit_handle_batch_telemetry(body)
 
-    case do_commit(state, body, 0) do
+    case do_commit(state, body) do
       {:ok, state} ->
         Health.report_recovery!(:upload)
         {:ok, state}
@@ -129,7 +129,7 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.Cloud do
   # never released and this partition eventually stalls (mirrors
   # QueueProducer.safe_fetch_next/4's same guarantee).
   defp safe_commit_result(state, body) do
-    case do_commit(state, body, 0) do
+    case do_commit(state, body) do
       {:ok, _state} -> :ok
       {:error, reason, _state} -> {:error, reason}
     end
@@ -152,35 +152,40 @@ defmodule Logflare.Backends.Spool.DurableBuffer.Backends.Cloud do
     )
   end
 
-  defp do_commit(state, body, attempt) do
-    case upload_and_notify(state, body) do
-      :ok ->
-        {:ok, state}
+  # Keep one retry budget across all stages. A lost publish reply can still
+  # duplicate a notification, but every attempt points at the same stored file.
+  defp do_commit(%{config: config} = state, body) do
+    attempts = config.max_commit_attempts
+    key = Encoder.build_file_key(state.partition_index, config.compress)
 
-      {:error, reason} ->
-        if attempt + 1 < state.config.max_commit_attempts do
-          Process.sleep(state.config.retry_delay_ms)
-          do_commit(state, body, attempt + 1)
-        else
-          {:error, reason, state}
-        end
+    with {{:ok, ref}, remaining} <- retry(config, attempts, fn -> resolve(config) end),
+         payload = maybe_compress(body, config),
+         headers = Encoder.upload_headers(config.compress),
+         {{:ok, _}, remaining} <-
+           retry(config, remaining, fn ->
+             config.storage_mod.put(config.bucket, key, payload, headers)
+           end),
+         {:ok, _} <-
+           retry(config, remaining, fn ->
+             notify_queue(%{config | queue_ref: ref}, key, body)
+           end) do
+      {:ok, state}
+    else
+      {{:error, reason}, _} -> {:error, reason, state}
     end
   end
 
-  defp upload_and_notify(state, body) do
-    config = state.config
-    file_key = Encoder.build_file_key(state.partition_index, config.compress)
-    compressed_body = maybe_compress(body, config)
+  defp resolve(%{queue_ref: {:unresolved, name}, queue_mod: mod}), do: mod.resolve(name)
+  defp resolve(config), do: {:ok, config.queue_ref}
 
-    with {:ok, _} <-
-           config.storage_mod.put(
-             config.bucket,
-             file_key,
-             compressed_body,
-             Encoder.upload_headers(config.compress)
-           ),
-         :ok <- notify_queue(config, file_key, body) do
-      :ok
+  defp retry(config, attempts, fun) do
+    case fun.() do
+      {:error, _reason} when attempts > 1 ->
+        Process.sleep(config.retry_delay_ms)
+        retry(config, attempts - 1, fun)
+
+      result ->
+        {result, attempts}
     end
   end
 

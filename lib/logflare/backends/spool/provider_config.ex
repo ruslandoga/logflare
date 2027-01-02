@@ -18,7 +18,7 @@ defmodule Logflare.Backends.Spool.ProviderConfig do
     {storage_mod, queue_mod}
   end
 
-  @spec resolve_queue_ref(keyword(), module()) :: term() | nil
+  @spec resolve_queue_ref(keyword(), module()) :: String.t() | {:unresolved, String.t()} | nil
   def resolve_queue_ref(spool_config, queue_mod) do
     case queue_name(spool_config, queue_mod) do
       nil ->
@@ -34,7 +34,7 @@ defmodule Logflare.Backends.Spool.ProviderConfig do
               "spool_provider_config: could not resolve queue ref for #{queue_name}: #{inspect(reason)}"
             )
 
-            nil
+            {:unresolved, queue_name}
         end
     end
   end
