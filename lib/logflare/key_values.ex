@@ -47,6 +47,15 @@ defmodule Logflare.KeyValues do
     end
   end
 
+  def create_key_value(%{user_id: user_id} = attrs, limit) do
+    with_quota(user_id, [attrs.key], limit, fn ->
+      case create_key_value(attrs) do
+        {:ok, kv} -> kv
+        {:error, changeset} -> Repo.rollback(changeset)
+      end
+    end)
+  end
+
   @spec create_key_value(map()) :: {:ok, KeyValue.t()} | {:error, Ecto.Changeset.t()}
   def create_key_value(attrs) do
     %KeyValue{}
@@ -118,6 +127,39 @@ defmodule Logflare.KeyValues do
   end
 
   def extract_value(_value, _accessor_path), do: nil
+
+  @doc "Counts only new keys under the account lock. The last value for a repeated key wins."
+  def bulk_upsert_key_values(user_id, entries, limit) do
+    unique = Map.new(entries, fn entry -> {entry[:key] || entry["key"], entry} end)
+
+    with_quota(user_id, Map.keys(unique), limit, fn ->
+      {count, nil} = bulk_upsert_key_values(user_id, Map.values(unique))
+      count
+    end)
+  end
+
+  defp with_quota(user_id, keys, limit, write) do
+    Repo.with_primary(fn ->
+      Repo.transaction(fn ->
+        # A stable row also exists for an account with no keys.
+        Repo.one!(
+          from(u in Logflare.User, where: u.id == ^user_id, select: u.id, lock: "FOR UPDATE")
+        )
+
+        existing =
+          from(kv in KeyValue, where: kv.user_id == ^user_id and kv.key in ^keys)
+          |> Repo.aggregate(:count)
+
+        added = length(keys) - existing
+
+        if added > 0 and count_key_values(user_id) + added > limit do
+          Repo.rollback(:key_value_limit)
+        end
+
+        write.()
+      end)
+    end)
+  end
 
   @doc """
   Inserts or updates key-values by key and returns the number of rows inserted or changed.

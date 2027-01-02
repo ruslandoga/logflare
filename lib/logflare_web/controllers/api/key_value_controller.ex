@@ -45,16 +45,15 @@ defmodule LogflareWeb.Api.KeyValueController do
 
   def create(%{assigns: %{user: user}} = conn, %{"_json" => entries}) when is_list(entries) do
     plan = Billing.get_plan_by_user(user)
-    current_count = KeyValues.count_key_values(user.id)
 
-    if current_count + length(entries) > plan.limit_key_values do
-      {:error, "Key-value limit of #{plan.limit_key_values} exceeded"}
-    else
-      {count, _} = KeyValues.bulk_upsert_key_values(user.id, entries)
+    case KeyValues.bulk_upsert_key_values(user.id, entries, plan.limit_key_values) do
+      {:error, :key_value_limit} ->
+        {:error, "Key-value limit of #{plan.limit_key_values} exceeded"}
 
-      conn
-      |> put_status(201)
-      |> json(%{inserted_count: count})
+      {:ok, count} ->
+        conn
+        |> put_status(201)
+        |> json(%{inserted_count: count})
     end
   end
 
