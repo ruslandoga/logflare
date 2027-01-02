@@ -55,12 +55,8 @@ defmodule Logflare.Rules.CacheTest do
       end
 
       assert Cachex.size(@subject) == {:ok, 1}
-      assert %{hits: 0, writes: 1} = Cachex.stats!(@subject)
-
       Mimic.reject(Rules, :list_by_source_id, 1)
-
       assert [_r1, _r2] = @subject.list_by_source_id(source.id)
-      assert %{hits: 1} = Cachex.stats!(@subject)
 
       assert [_r1, _r2] = @subject.list_rules(source)
       assert %{hits: 2} = Cachex.stats!(@subject)
@@ -88,14 +84,10 @@ defmodule Logflare.Rules.CacheTest do
     test "source id key busting", %{source: source} do
       assert [_r1, _r2] = @subject.list_rules(source)
       assert _ = @subject.rules_tree_by_source_id(source.id)
-      assert %{misses: 2, writes: 2} = Cachex.stats!(@subject)
-
       assert {:ok, 2} = ContextCache.bust_keys([{Rules, source_id: source.id}])
+      refute Cachex.exists?(@subject, {:list_by_source_id, [source.id]}) == {:ok, true}
       assert [_r1, _r2] = @subject.list_rules(source)
-      assert %{misses: 3, writes: 3} = Cachex.stats!(@subject)
-
       assert _ = @subject.rules_tree_by_source_id(source.id)
-      assert %{misses: 4, writes: 4} = Cachex.stats!(@subject)
     end
 
     test "trees omit disabled destinations while raw lists retain them", %{

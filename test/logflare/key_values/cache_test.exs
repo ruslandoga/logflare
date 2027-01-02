@@ -30,14 +30,15 @@ defmodule Logflare.KeyValues.CacheTest do
     assert {:cached, ^value} = Cachex.get!(KeyValues.Cache, cache_key)
   end
 
-  test "lookup/3 fetches and caches an extracted value for a key in the filter", %{user: user} do
+  test "lookup/3 caches only the parent object for a key in the filter", %{user: user} do
     value = %{"org" => %{"id" => "abc", "name" => "Acme"}}
     insert(:key_value, user: user, key: "proj1", value: value)
     KeyFilter.add(user.id, "proj1")
 
     assert "abc" = KeyValues.Cache.lookup(user.id, "proj1", "org.id")
     cache_key = {:lookup, [user.id, "proj1", "org.id"]}
-    assert {:cached, "abc"} = Cachex.get!(KeyValues.Cache, cache_key)
+    assert nil == Cachex.get!(KeyValues.Cache, cache_key)
+    assert {:cached, ^value} = Cachex.get!(KeyValues.Cache, {:lookup, [user.id, "proj1", nil]})
   end
 
   test "a key missing from the filter returns nil without a query or a cache entry",
@@ -187,7 +188,7 @@ defmodule Logflare.KeyValues.CacheTest do
 
       assert KeyValues.Cache.lookup_cached(user.id, "k1", nil) == {:ok, %{"org" => "a"}}
       assert KeyValues.Cache.lookup_cached(user.id, "k1", "org") == {:ok, "a"}
-      assert {:cached, "a"} = Cachex.get!(KeyValues.Cache, {:lookup, [user.id, "k1", "org"]})
+      assert nil == Cachex.get!(KeyValues.Cache, {:lookup, [user.id, "k1", "org"]})
     end
   end
 
@@ -328,6 +329,7 @@ defmodule Logflare.KeyValues.CacheTest do
       hourly_warm()
 
       assert KeyValues.Cache.lookup(user.id, "proj") == %{"org" => "b"}
+      assert KeyValues.Cache.lookup(user.id, "proj", "org") == "b"
     end
 
     test "a missed delete serves the old value until a full re-warm", %{user: user, kv: kv} do
@@ -349,7 +351,6 @@ defmodule Logflare.KeyValues.CacheTest do
       Repo.delete!(kv)
 
       Cachex.expire!(KeyValues.Cache, {:lookup, [user.id, "proj", nil]}, 1)
-      Cachex.expire!(KeyValues.Cache, {:lookup, [user.id, "proj", "org"]}, 1)
       Process.sleep(5)
 
       assert KeyValues.Cache.lookup(user.id, "proj") == nil
@@ -384,7 +385,7 @@ defmodule Logflare.KeyValues.CacheTest do
 
       assert "a" = KeyValues.Cache.lookup(user.id, "proj1", "org")
 
-      assert_jittered_ttl({:lookup, [user.id, "proj1", "org"]})
+      assert_jittered_ttl({:lookup, [user.id, "proj1", nil]})
     end
 
     test "a key without a row caches nil with a jittered TTL", %{user: user} do
@@ -406,10 +407,8 @@ defmodule Logflare.KeyValues.CacheTest do
     end
 
     test "duplicated accessor-path", %{user: user, kv1: %{id: kv1_id}} do
-      for path <- [nil, "org.id", "$.org.id"] do
-        {:ok, true} =
-          Cachex.put(KeyValues.Cache, {:lookup, [user.id, "k1", path]}, {:cached, "v"})
-      end
+      KeyFilter.add(user.id, "k1")
+      for path <- [nil, "org.id", "$.org.id"], do: KeyValues.Cache.lookup(user.id, "k1", path)
 
       assert {:ok, 1} = KeyValues.Cache.touch_recent_usages(DateTime.utc_now())
       assert [%KeyValueUsage{key_value_id: ^kv1_id}] = Repo.all(KeyValueUsage)
@@ -423,7 +422,8 @@ defmodule Logflare.KeyValues.CacheTest do
     end
 
     test "outside window", %{user: user} do
-      {:ok, true} = Cachex.put(KeyValues.Cache, {:lookup, [user.id, "k1", nil]}, {:cached, "v"})
+      KeyFilter.add(user.id, "k1")
+      KeyValues.Cache.lookup(user.id, "k1")
 
       # Passing a future `now` makes cutoff = future - 20min, which is after the
       # entry's modified time (≈ real now), so the entry falls outside the window.
@@ -436,8 +436,10 @@ defmodule Logflare.KeyValues.CacheTest do
       CacheWarmer.execute(nil)
       assert {:ok, 0} = KeyValues.Cache.touch_recent_usages(DateTime.utc_now())
 
-      Process.sleep(2)
-      {:ok, true} = Cachex.put(KeyValues.Cache, {:lookup, [user.id, key, nil]}, {:cached, "v"})
+      CacheWarmer.warm_recent()
+      assert {:ok, 0} = KeyValues.Cache.touch_recent_usages(DateTime.utc_now())
+      KeyValues.Cache.bust_by(user_id: user.id, key: key)
+      KeyValues.Cache.lookup(user.id, key)
 
       assert {:ok, 1} = KeyValues.Cache.touch_recent_usages(DateTime.utc_now())
       assert [%KeyValueUsage{key_value_id: ^kv1_id}] = Repo.all(KeyValueUsage)
@@ -448,7 +450,8 @@ defmodule Logflare.KeyValues.CacheTest do
       kv_other = insert(:key_value, user: other, key: "k3")
 
       for {uid, key} <- [{user.id, "k1"}, {user.id, "k2"}, {other.id, "k3"}] do
-        {:ok, true} = Cachex.put(KeyValues.Cache, {:lookup, [uid, key, nil]}, {:cached, "v"})
+        KeyFilter.add(uid, key)
+        KeyValues.Cache.lookup(uid, key)
       end
 
       assert {:ok, 3} = KeyValues.Cache.touch_recent_usages(DateTime.utc_now())
