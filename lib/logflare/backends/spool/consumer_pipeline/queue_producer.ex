@@ -8,7 +8,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   ## Polling and prefetch
 
   Fetching a queue message and downloading its file always runs in a
-  background `Task` (`maybe_start_prefetch/1`), never inline, so a slow or
+  background worker (`maybe_start_prefetch/1`), never inline, so a slow or
   long-polling `queue_mod.receive/2` call can't block this process. A
   periodic `:poll` message drives fetch → buffer → emit forward, polling
   sooner than the normal cadence when demand or a landed prefetch is
@@ -143,7 +143,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       queue_mod: queue_mod,
       demand: 0,
       current: nil,
-      # nil | :running | {:ready, fetch_result}
+      # nil | {:running, pid, ref} | {:ready, fetch_result} | {:settling, pid, ref} | :settlement_failed
       # fetch_result = {:ok, handle, segments, file_key} | :empty | {:error, handle, reason}
       prefetch: nil,
       poll_timer: nil,
@@ -173,7 +173,12 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       nack_and_notify(state.queue_mod, state.queue_url, handle, :draining)
     end
 
-    prefetch = if match?({:settling, _, _}, state.prefetch), do: state.prefetch
+    prefetch =
+      case state.prefetch do
+        {phase, _, _} when phase in [:running, :settling] -> state.prefetch
+        _ -> nil
+      end
+
     {:noreply, [], %{state | draining: true, demand: 0, current: nil, prefetch: prefetch}}
   end
 
@@ -265,13 +270,15 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   end
 
   @impl GenStage
-  def handle_info({:prefetch_result, result}, %{draining: true} = state) do
-    nack_predraining_result(result, state, :draining)
-    {:noreply, [], state}
+  def handle_info({:prefetch_result, pid, result}, %{prefetch: {:running, pid, ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    finish_prefetch(result, %{state | prefetch: nil})
   end
 
-  def handle_info({:prefetch_result, result}, %{receiving: false} = state) do
-    {:noreply, [], settle_prefetch(state, prefetch_handle({:ready, result}))}
+  def handle_info({:DOWN, ref, :process, pid, reason}, %{prefetch: {:running, pid, ref}} = state) do
+    # A killed worker cannot report the receipt. Leave it for queue redelivery.
+    Logger.warning("spool_consumer: prefetch exited without a result: #{inspect(reason)}")
+    finish_prefetch(:empty, %{state | prefetch: nil})
   end
 
   def handle_info({:prefetch_settled, pid, result}, %{prefetch: {:settling, pid, ref}} = state) do
@@ -290,7 +297,16 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
   def handle_info({:prefetch_settled, _pid, _result}, state), do: {:noreply, [], state}
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, [], state}
 
-  def handle_info({:prefetch_result, result}, state) do
+  defp finish_prefetch(result, %{draining: true} = state) do
+    nack_predraining_result(result, state, :draining)
+    {:noreply, [], state}
+  end
+
+  defp finish_prefetch(result, %{receiving: false} = state) do
+    {:noreply, [], settle_prefetch(state, prefetch_handle({:ready, result}))}
+  end
+
+  defp finish_prefetch(result, state) do
     {poll_backoff_ms, delay} =
       case result do
         :empty -> {min(state.poll_backoff_ms * 2, @max_backoff), state.poll_backoff_ms}
@@ -394,8 +410,6 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
 
   defp nack_predraining_result(_result, _state, _reason), do: :ok
 
-  # The only place safe_fetch_next runs — always in a background Task,
-  # never inline in this process.
   defp maybe_start_prefetch(%{prefetch: nil, receiving: true} = state) do
     if Readiness.draining?() or over_limit?() do
       state
@@ -405,16 +419,15 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
       ref = state.in_flight_ref
       started_while_buffered? = buffered?(state)
 
-      Task.start(fn -> run_prefetch(parent, fetch, ref, started_while_buffered?) end)
+      {pid, monitor} =
+        spawn_monitor(fn -> run_prefetch(parent, fetch, ref, started_while_buffered?) end)
 
-      %{state | prefetch: :running}
+      %{state | prefetch: {:running, pid, monitor}}
     end
   end
 
   defp maybe_start_prefetch(state), do: state
 
-  # A crash here must still deliver a {:prefetch_result, _} message, or
-  # state.prefetch is stuck at :running forever.
   defp run_prefetch(parent, fetch, ref, started_while_buffered?) do
     {queue_url, _bucket, queue_mod, _storage_mod} = fetch
     parent_ref = Process.monitor(parent)
@@ -445,7 +458,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
         settle_orphaned_result(result, queue_mod, queue_url)
     after
       0 ->
-        send(parent, {:prefetch_result, result})
+        send(parent, {:prefetch_result, self(), result})
         Process.demonitor(parent_ref, [:flush])
     end
   end
@@ -531,7 +544,7 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducer do
 
   # Wraps do_fetch_next so an unexpected exception always yields a normal
   # {:error, handle | nil, reason} result instead of propagating and crashing
-  # the caller — always the unmonitored Task started by maybe_start_prefetch/1,
+  # the caller — always the worker started by maybe_start_prefetch/1,
   # never the GenStage process itself. handle is nil when the crash happened
   # before a queue message was successfully retrieved.
   defp safe_fetch_next({queue_url, bucket, queue_mod, storage_mod}, ref, parent) do
