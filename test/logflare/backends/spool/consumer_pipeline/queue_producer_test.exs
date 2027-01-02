@@ -972,7 +972,17 @@ defmodule Logflare.Backends.Spool.ConsumerPipeline.QueueProducerTest do
 
       assert emitted_ids(events) == ["e1"]
       refute_receive {:acked, "h1"}, 300
-      assert_spool_ack_registered("h1")
+
+      assert {:ok, %{object: {:partial, {StorageMod, _, "0/mixed.v3.etf.zst"}, report}}} =
+               SpoolAck.lookup("h1")
+
+      assert report.segments == 1
+
+      assert report.unread_bytes ==
+               byte_size(corrupt_frame) + byte_size(encode_segment(good_segment_2))
+
+      SpoolAck.ack("h1", 1)
+      assert_receive {:acked, "h1"}
     end
 
     test "nacks (not acks) a file tagged with a version newer than this build understands" do

@@ -83,8 +83,9 @@ defmodule Logflare.Backends.Spool.SpoolAckTest do
     end
 
     test "does not delete swept stale rows even with ack_stale", %{handle: handle} do
+      previous = Application.get_env(:logflare, SpoolAck)
+      on_exit(fn -> Application.put_env(:logflare, SpoolAck, previous) end)
       Application.put_env(:logflare, SpoolAck, ack_stale: true)
-      on_exit(fn -> Application.delete_env(:logflare, SpoolAck) end)
       stub(QueueMod, :ack, fn _url, _h -> :ok end)
 
       SpoolAck.register(handle, QueueMod, "queue-url", {StorageMod, "bucket", "0/a.etf"})
@@ -236,8 +237,9 @@ defmodule Logflare.Backends.Spool.SpoolAckTest do
 
   describe "sweep_stale/1 with ack_stale: false" do
     setup do
+      previous = Application.get_env(:logflare, SpoolAck)
       Application.put_env(:logflare, SpoolAck, ack_stale: false)
-      on_exit(fn -> Application.put_env(:logflare, SpoolAck, ack_stale: true) end)
+      on_exit(fn -> Application.put_env(:logflare, SpoolAck, previous) end)
     end
 
     test "deletes a row older than the given threshold without performing a queue ack" do
@@ -269,8 +271,9 @@ defmodule Logflare.Backends.Spool.SpoolAckTest do
 
   describe "sweep_stale/1 with ack_stale: true" do
     setup do
+      previous = Application.get_env(:logflare, SpoolAck)
       Application.put_env(:logflare, SpoolAck, ack_stale: true)
-      on_exit(fn -> Application.put_env(:logflare, SpoolAck, ack_stale: true) end)
+      on_exit(fn -> Application.put_env(:logflare, SpoolAck, previous) end)
     end
 
     test "performs the real queue ack for a stale row before deleting it" do

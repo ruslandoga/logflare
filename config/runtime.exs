@@ -931,7 +931,7 @@ end
 
 spool_ack_stale? =
   case System.get_env("SPOOL_ACK_STALE") do
-    v when v in [nil, ""] -> true
+    v when v in [nil, ""] -> false
     v -> String.downcase(v) == "true"
   end
 
