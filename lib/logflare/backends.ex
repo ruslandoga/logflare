@@ -796,11 +796,7 @@ defmodule Logflare.Backends do
       ContextCache.bust_keys(cache_keys)
       clear_list_backends_cache(source.id)
 
-      if source_sup_registered?(source) do
-        sync_backend_children(source, source_with_backends.backends, backends)
-      else
-        :ok
-      end
+      sync_backend_children(source, source_with_backends.backends, backends)
 
       result
     end
@@ -822,17 +818,44 @@ defmodule Logflare.Backends do
         not Enum.any?(current_backends, &(&1.id == pb.id))
       end)
 
-    for backend <- added_backends do
-      SourceSup.start_backend_child(source, backend)
-      Cluster.Utils.rpc_multicall(SourceSup, :start_backend_child, [source, backend])
+    if source_sup_registered?(source) do
+      for backend <- added_backends do
+        SourceSup.start_backend_child(source, backend)
+        Cluster.Utils.rpc_multicall(SourceSup, :start_backend_child, [source, backend])
+      end
     end
 
+    # The last link can be removed on a different node from the running worker.
     for backend <- removed_backends do
-      SourceSup.stop_backend_child(source, backend)
-      Cluster.Utils.rpc_multicall(SourceSup, :stop_backend_child, [source, backend])
+      stop_unused_backend_child(source.id, backend.id)
     end
 
     :ok
+  end
+
+  @doc "Stops a source worker after its last direct link or rule is removed."
+  def stop_unused_backend_child(source_id, backend_id) do
+    Repo.after_commit(fn ->
+      linked? =
+        Repo.with_primary(fn ->
+          Repo.exists?(
+            from b in Backend,
+              left_join: sb in "sources_backends",
+              on: sb.backend_id == b.id and sb.source_id == ^source_id,
+              left_join: r in Rule,
+              on: r.backend_id == b.id and r.source_id == ^source_id,
+              where:
+                b.id == ^backend_id and (not is_nil(sb.backend_id) or not is_nil(r.backend_id))
+          )
+        end)
+
+      unless linked? do
+        Cluster.Utils.rpc_multicall(SourceSup, :stop_backend_child, [
+          %Source{id: source_id},
+          backend_id
+        ])
+      end
+    end)
   end
 
   @doc """

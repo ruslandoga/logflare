@@ -386,8 +386,48 @@ defmodule Logflare.RulesTest do
       via = Backends.via_source(source, SourceSup)
       prev_length = Supervisor.which_children(via) |> length()
       assert {:ok, _} = Rules.delete_rule(rule1)
+      assert SourceSup.rule_child_started?(rule2)
       assert {:ok, _} = Rules.delete_rule(rule2)
       assert Supervisor.which_children(via) |> length() < prev_length
+    end
+
+    test "a final unlink reaches the cluster when this node has no source supervisor", %{
+      source: source,
+      user: user
+    } do
+      backend = insert(:backend, user: user, sources: [source])
+      source_id = source.id
+      backend_id = backend.id
+      refute Backends.source_sup_registered?(source)
+      assert {:error, :not_found} = SourceSup.stop_backend_child(source, backend_id)
+
+      expect(Logflare.Cluster.Utils, :rpc_multicall, fn
+        SourceSup, :stop_backend_child, [%{id: ^source_id}, ^backend_id] -> {[:ok], []}
+      end)
+
+      assert {:ok, _} = Backends.update_source_backends(source, [])
+    end
+
+    test "a direct link and a rule share a child until the last link is removed", %{
+      source: source,
+      user: user
+    } do
+      backend = insert(:backend, user: user, sources: [source])
+      rule = insert(:rule, source: source, backend: backend)
+      start_supervised!({SourceSup, source})
+      name = Backends.via_source(source, Backends.AdaptorSupervisor, backend)
+      pid = GenServer.whereis(name)
+      assert is_pid(pid)
+
+      assert {:ok, _} = Rules.delete_rule(rule)
+      assert GenServer.whereis(name) == pid
+
+      other = insert(:rule, source: source, backend: backend)
+      assert {:ok, _} = Backends.update_source_backends(source, [])
+      assert GenServer.whereis(name) == pid
+
+      assert {:ok, _} = Rules.delete_rule(other)
+      refute Process.alive?(pid)
     end
 
     test "multiple rules on same source, same backend, does not crash SourceSup", %{

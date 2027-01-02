@@ -131,7 +131,7 @@ defmodule Logflare.Backends.SourceSup do
       |> Enum.reject(&is_nil/1)
       |> Enum.reject(& &1.consolidated_ingest?)
       |> Enum.map(&Backend.child_spec(source, &1))
-      |> Enum.uniq()
+      |> Enum.uniq_by(& &1.id)
 
     children =
       [
@@ -304,18 +304,24 @@ defmodule Logflare.Backends.SourceSup do
 
   def stop_backend_child(%Source{} = source, backend_id) when backend_id != nil do
     via = Backends.via_source(source, __MODULE__)
-    # spec = Backend.child_spec(source, backend)
 
+    case GenServer.whereis(via) do
+      nil -> {:error, :not_found}
+      pid -> stop_child(pid, backend_id)
+    end
+  end
+
+  defp stop_child(pid, backend_id) do
     found_id =
-      Supervisor.which_children(via)
+      Supervisor.which_children(pid)
       |> Enum.find_value(fn
         {{_mod, _source_id, ^backend_id} = child_id, _pid, _type, _sup} -> child_id
         _child -> nil
       end)
 
     if found_id do
-      Supervisor.terminate_child(via, found_id)
-      Supervisor.delete_child(via, found_id)
+      Supervisor.terminate_child(pid, found_id)
+      Supervisor.delete_child(pid, found_id)
       :ok
     else
       {:error, :not_found}
