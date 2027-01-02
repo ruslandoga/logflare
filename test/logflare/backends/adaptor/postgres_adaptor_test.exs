@@ -329,11 +329,13 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptorTest do
 
   describe "test_connection/1" do
     test "test_connection/1 returns :ok", %{backend: backend} do
-      assert :ok = PostgresAdaptor.test_connection(backend)
+      old = SharedRepo.get_dynamic_repo()
+      assert :ok = PostgresAdaptor.test_connection(%{backend | id: nil})
+      assert old == SharedRepo.get_dynamic_repo()
     end
 
     test "returns error when connection fails", %{backend: backend} do
-      Mimic.expect(SharedRepo, :with_repo, fn _backend, _func ->
+      Mimic.expect(SharedRepo, :probe, fn _backend ->
         {:error, :cannot_connect}
       end)
 

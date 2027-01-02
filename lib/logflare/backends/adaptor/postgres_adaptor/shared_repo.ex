@@ -22,40 +22,60 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptor.SharedRepo do
   def start(%Backend{} = backend) do
     config = backend.config
     default_pool_size = Application.fetch_env!(:logflare, :postgres_backend_adapter)[:pool_size]
-    schema = Map.get(config, :schema)
-
-    url = Map.get(config, :url)
-
-    opts = [
-      name: Supervisor.via(backend),
-      pool_size: Map.get(config, :pool_size, default_pool_size),
-      # Wait until repo is fully up and running
-      sync_connect: true,
-      after_connect: {__MODULE__, :__after_connect__, [schema]}
-    ]
 
     opts =
-      if url do
-        Keyword.put(opts, :url, url)
-      else
-        fields =
-          Map.take(config, [:username, :password, :hostname, :database, :port, :ssl])
-          |> Map.to_list()
-
-        opts ++ fields
-      end
-
-    opts =
-      if Logflare.SingleTenant.single_tenant?() do
-        opts ++ [socket_options: config[:socket_options]]
-      else
-        opts
-      end
+      connection_opts(config) ++
+        [
+          name: Supervisor.via(backend),
+          pool_size: Map.get(config, :pool_size, default_pool_size),
+          sync_connect: true,
+          after_connect: {__MODULE__, :__after_connect__, [Map.get(config, :schema)]}
+        ]
 
     opts = opts ++ SSRF.db_connection_opts({:ssl, true})
 
     with {:error, {:already_started, pid}} <- Supervisor.start_child({__MODULE__, opts}) do
       {:ok, pid}
+    end
+  end
+
+  # A probe must neither join a live backend pool nor create the submitted schema.
+  def probe(%Backend{config: config}) do
+    options =
+      connection_opts(config) ++
+        [name: nil, pool_size: 1, sync_connect: true, backoff_type: :stop]
+
+    with {:ok, pid} <- start_link(options) do
+      old = put_dynamic_repo(pid)
+
+      try do
+        query("SELECT 1 AS result", [], timeout: 5_000)
+      after
+        put_dynamic_repo(old)
+        if Process.alive?(pid), do: Elixir.Supervisor.stop(pid)
+      end
+    end
+  rescue
+    _ in [ArgumentError, DBConnection.ConnectionError, Postgrex.Error] ->
+      {:error, :cannot_connect}
+  catch
+    :exit, _ -> {:error, :cannot_connect}
+  end
+
+  defp connection_opts(config) do
+    opts =
+      if config[:url] do
+        [url: config.url]
+      else
+        config
+        |> Map.take([:username, :password, :hostname, :database, :port, :ssl])
+        |> Map.to_list()
+      end
+
+    if Logflare.SingleTenant.single_tenant?() do
+      opts ++ [socket_options: config[:socket_options]]
+    else
+      opts
     end
   end
 

@@ -153,22 +153,11 @@ defmodule Logflare.Backends.Adaptor.PostgresAdaptor do
   @impl Logflare.Backends.Adaptor
   @spec test_connection(Backend.t()) :: :ok | {:error, term()}
   def test_connection(%Backend{} = backend) do
-    case execute_query(backend, "SELECT 1 AS result", []) do
-      {:ok, %QueryResult{rows: [%{"result" => 1}]}} ->
-        :ok
-
-      {:error, %QueryError{kind: kind}}
-      when kind in [:connection_error, :backend_error] ->
-        {:error, kind}
-
-      {:error, reason} ->
-        Logger.warning(
-          "Unexpected error when testing Postgres backend connection: #{inspect(reason)}",
-          backend_id: backend.id,
-          user_id: backend.user_id
-        )
-
-        {:error, :unknown_error}
+    case SharedRepo.probe(backend) do
+      {:ok, %{rows: [[1]]}} -> :ok
+      {:error, %Postgrex.Error{}} -> {:error, :backend_error}
+      {:error, _} -> {:error, :connection_error}
+      _ -> {:error, :unknown_error}
     end
   end
 
