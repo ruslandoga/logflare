@@ -513,8 +513,11 @@ defmodule LogflareWeb.Router do
     scope "/backends" do
       resources("/", Api.BackendController,
         param: "token",
-        only: [:index, :show, :create, :update, :delete]
+        only: [:index, :show, :create, :delete]
       )
+
+      patch("/:token", Api.BackendController, :partial_update)
+      put("/:token", Api.BackendController, :update)
 
       post("/test", Api.BackendController, :test_unsaved_connection)
       post("/:token/test", Api.BackendController, :test_connection)

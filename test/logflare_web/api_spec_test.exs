@@ -3,6 +3,7 @@ defmodule LogflareWeb.ApiSpecTest do
 
   alias LogflareWeb.ApiSpec
   alias LogflareWeb.OpenApiSchemas.BackendApiParams
+  alias LogflareWeb.OpenApiSchemas.BackendUpdateParams
   alias LogflareWeb.OpenApiSchemas.BackendApiSchema
   alias LogflareWeb.OpenApiSchemas.EndpointApiParams
   alias LogflareWeb.OpenApiSchemas.EndpointApiSchema
@@ -51,7 +52,9 @@ defmodule LogflareWeb.ApiSpecTest do
            [:id, :token, :api_quota, :backends]},
           {"/api/backends", :post, BackendApiParams, BackendApiSchema,
            [:id, :token, :inserted_at, :updated_at]},
-          {"/api/backends/{token}", :put, BackendApiParams, BackendApiSchema,
+          {"/api/backends/{token}", :patch, BackendUpdateParams, BackendApiSchema,
+           [:id, :token, :inserted_at, :updated_at]},
+          {"/api/backends/{token}", :put, BackendUpdateParams, BackendApiSchema,
            [:id, :token, :inserted_at, :updated_at]},
           {"/api/endpoints", :post, EndpointApiParams, EndpointApiSchema,
            [:id, :token, :source_mapping]},
@@ -68,6 +71,24 @@ defmodule LogflareWeb.ApiSpecTest do
       for field <- output_only_fields do
         refute Map.has_key?(request_schema.schema().properties, field)
       end
+    end
+  end
+
+  test "backend updates accept a single field and describe each HTTP response" do
+    spec = ApiSpec.spec()
+    path = "/api/backends/{token}"
+    rename = %{"name" => "new name"}
+
+    assert {:error, _} = OpenApiSpex.cast_value(rename, BackendApiParams.schema())
+
+    for {verb, success, other} <- [{:patch, 204, 200}, {:put, 200, 204}] do
+      schema = request_schema(spec, path, verb)
+      assert {:ok, _} = OpenApiSpex.cast_value(rename, schema)
+      assert {:error, _} = OpenApiSpex.cast_value(%{"name" => nil}, schema)
+
+      operation = spec.paths |> Map.fetch!(path) |> Map.fetch!(verb)
+      assert Map.has_key?(operation.responses, success)
+      refute Map.has_key?(operation.responses, other)
     end
   end
 
