@@ -91,7 +91,7 @@ defmodule Logflare.Sources.SourceRouter.RulesTree do
   # Hash-indexed positive equality: replaces a linear scan of sibling `:=` leaves
   # at this path with a single lookup. Negated equality stays as a regular leaf.
   defp find_matches(le_value, :eq_index, index_map, acc) when is_map(index_map) do
-    case Map.get(index_map, le_value) do
+    case Map.get(index_map, equality_key(le_value)) do
       nil -> acc
       rule_ids -> accumulate(rule_ids, acc)
     end
@@ -251,7 +251,7 @@ defmodule Logflare.Sources.SourceRouter.RulesTree do
   end
 
   defp to_operator(%FilterRule{operator: op, value: value})
-       when op in [:"~", :list_includes_regex] do
+       when op in [:"~", :list_includes_regexp] do
     {op, Regex.compile!(value, "u")}
   end
 
@@ -259,9 +259,17 @@ defmodule Logflare.Sources.SourceRouter.RulesTree do
     {:string_contains, stringify(value)}
   end
 
+  defp to_operator(%FilterRule{operator: :=, value: value}) do
+    {:=, equality_key(value)}
+  end
+
   defp to_operator(%FilterRule{operator: op, value: value}) do
     {op, value}
   end
+
+  # Normalize before merging, so 1 and 1.0 contribute all their targets.
+  defp equality_key(value) when is_float(value) and trunc(value) == value, do: trunc(value)
+  defp equality_key(value), do: value
 
   defp deep_group_keys([]), do: []
   defp deep_group_keys(entries), do: Enum.reduce(entries, &deep_merge/2) |> deep_to_list()
