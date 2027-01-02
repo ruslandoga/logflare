@@ -9,9 +9,11 @@ defmodule Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClientTest do
   alias Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClient
   alias Logflare.Networking.GrpcPool
 
-  defp call_append_rows do
+  @missing_responses [:logflare, :bigquery, :storage_write, :missing_responses]
+
+  defp call_append_rows(rows \\ [%{}]) do
     context = [project_id: "my-project", dataset_id: "my-dataset"]
-    GoogleApiClient.append_rows({:arrow, [%{}]}, context, "my-table")
+    GoogleApiClient.append_rows({:arrow, rows}, context, "my-table")
   end
 
   @moduletag capture_log: true
@@ -34,10 +36,32 @@ defmodule Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClientTest do
     :ok
   end
 
+  defp track_missing_responses do
+    ref = :telemetry_test.attach_event_handlers(self(), [@missing_responses])
+    on_exit(fn -> :telemetry.detach(ref) end)
+    ref
+  end
+
   describe "Succseeds on" do
     test "recv empty responses" do
+      ref = track_missing_responses()
       expect(GRPC.Stub, :recv, fn _ -> {:ok, []} end)
       assert :ok = call_append_rows()
+      assert_received {@missing_responses, ^ref, %{missing: 1}, %{}}
+      refute_received {:sleep, _}
+    end
+
+    test "counts the unanswered tail of a streamed batch once without changing retries" do
+      ref = track_missing_responses()
+      result = {:append_result, %AppendRowsResponse.AppendResult{}}
+
+      expect(GRPC.Stub, :recv, fn _ ->
+        {:ok, Stream.map([result], &{:ok, %AppendRowsResponse{response: &1}})}
+      end)
+
+      assert :ok = call_append_rows([%{}, %{}, %{}])
+      assert_received {@missing_responses, ^ref, %{missing: 2}, %{}}
+      refute_received {@missing_responses, ^ref, _, _}
       refute_received {:sleep, _}
     end
 
@@ -86,7 +110,21 @@ defmodule Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClientTest do
       refute_received {:sleep, _}
     end
 
+    test "a transport error in the stream leaves the request unanswered" do
+      ref = track_missing_responses()
+
+      expect(GRPC.Stub, :recv, fn _ -> {:ok, [{:error, :closed}]} end)
+      expect(GRPC.Stub, :recv, fn _ -> {:ok, [{:ok, %AppendRowsResponse{}}]} end)
+
+      assert :ok = call_append_rows()
+      assert_received {@missing_responses, ^ref, %{missing: 1}, %{}}
+      refute_received {@missing_responses, ^ref, _, _}
+      assert_received {:sleep, 200}
+      refute_received {:sleep, _}
+    end
+
     test "response with error field" do
+      ref = track_missing_responses()
       error = {:error, %Google.Rpc.Status{message: "insert error"}}
 
       expect(GRPC.Stub, :recv, fn _ ->
@@ -101,6 +139,7 @@ defmodule Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClientTest do
 
       assert :ok = call_append_rows()
 
+      refute_received {@missing_responses, ^ref, _, _}
       assert_received {:sleep, _}
       refute_received {:sleep, _}
     end

@@ -119,29 +119,45 @@ defmodule Logflare.Backends.Adaptor.BigQueryAdaptor.GoogleApiClient do
   end
 
   defp handle_responses(requests, responses) do
-    requests
-    |> Stream.zip(responses)
-    |> Enum.reduce([], fn
-      {request, {:error, response}}, acc ->
-        Logger.error("Storage Write API AppendRows response error - #{inspect(response)}")
+    {failed, missing} =
+      requests
+      |> Stream.zip(responses)
+      |> Enum.reduce({[], length(requests)}, fn
+        {request, {:error, response}}, {failed, missing} ->
+          Logger.error("Storage Write API AppendRows response error - #{inspect(response)}")
 
-        [request | acc]
+          {[request | failed], missing}
 
-      {request, {:ok, %AppendRowsResponse{response: {:error, %{message: msg}}}}}, acc ->
-        Logger.warning("Storage Write API AppendRows response with error msg - #{inspect(msg)}")
+        {request, {:ok, %AppendRowsResponse{} = response}}, {failed, missing} ->
+          {collect_failure(response, request, failed), missing - 1}
+      end)
 
-        [request | acc]
+    if missing > 0 do
+      :telemetry.execute(
+        [:logflare, :bigquery, :storage_write, :missing_responses],
+        %{missing: missing},
+        %{}
+      )
+    end
 
-      {_request, {:ok, %AppendRowsResponse{row_errors: []}}}, acc ->
-        acc
+    failed
+  end
 
-      {_request, {:ok, %AppendRowsResponse{row_errors: errors}}}, acc when is_list(errors) ->
-        Logger.warning("Storage Write API AppendRows row errors - #{inspect(errors)}")
-        OpenTelemetry.Tracer.set_attribute("row_errors_present", true)
-        # TODO: This will override previous, but most of the time there's only one request
-        OpenTelemetry.Tracer.set_attribute("row_errors_count", length(errors))
-        acc
-    end)
+  defp collect_failure(%AppendRowsResponse{response: {:error, %{message: msg}}}, request, acc) do
+    Logger.warning("Storage Write API AppendRows response with error msg - #{inspect(msg)}")
+
+    [request | acc]
+  end
+
+  defp collect_failure(%AppendRowsResponse{row_errors: []}, _request, acc), do: acc
+
+  defp collect_failure(%AppendRowsResponse{row_errors: errors}, _request, acc)
+       when is_list(errors) do
+    Logger.warning("Storage Write API AppendRows row errors - #{inspect(errors)}")
+    OpenTelemetry.Tracer.set_attribute("row_errors_present", true)
+    # TODO: This will override previous, but most of the time there's only one request
+    OpenTelemetry.Tracer.set_attribute("row_errors_count", length(errors))
+    acc
   end
 
   defp sleep(ms) do
