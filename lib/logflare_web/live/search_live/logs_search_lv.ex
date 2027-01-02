@@ -86,7 +86,11 @@ defmodule LogflareWeb.Source.SearchLV do
     plan = Billing.get_plan_by_user(user)
     user_agent = if connected?(socket), do: get_connect_info(socket, :user_agent)
 
-    {:ok, executor_pid} = SearchQueryExecutor.start_link(source: source)
+    executor_pid =
+      if connected?(socket) do
+        {:ok, pid} = SearchQueryExecutor.start_link(source: source)
+        pid
+      end
 
     flat_map = SourceSchemas.source_schema_flatmap_or_default(source)
 
