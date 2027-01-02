@@ -27,12 +27,7 @@ defmodule Logflare.Sources.Counters do
 
   @spec create(atom) :: success_tuple()
   def create(table) do
-    default = make_default(table)
-    :ets.update_counter(@ets_table_name, table, {2, 0}, default)
-    :ets.update_counter(@ets_table_name, table, {3, 0}, default)
-    :ets.update_counter(@ets_table_name, table, {4, 0}, default)
-    :ets.update_counter(@ets_table_name, table, {5, 0}, default)
-    :ets.update_counter(@ets_table_name, table, {6, 0}, default)
+    :ets.insert_new(@ets_table_name, make_default(table))
     {:ok, table}
   end
 
