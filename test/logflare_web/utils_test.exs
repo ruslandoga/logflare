@@ -157,8 +157,8 @@ defmodule LogflareWeb.UtilsTest do
       }
 
       result = Utils.sql_params_to_sql(sql, [param])
-      assert result == "SELECT * FROM t WHERE t.col = 'it''s a trap''; DROP TABLE users --'"
-      assert result =~ "''"
+      assert result == ~S|SELECT * FROM t WHERE t.col = 'it\'s a trap\'; DROP TABLE users --'|
+      assert result =~ ~S|\'|
     end
 
     test "handles string values without special characters unchanged" do

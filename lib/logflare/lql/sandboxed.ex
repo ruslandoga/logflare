@@ -154,8 +154,8 @@ defmodule Logflare.Lql.Sandboxed do
         :postgres -> PostgresAdaptor
       end
 
-    with {:ok, {sql, _params}} <- adaptor.ecto_to_sql(query, inline_params: true) do
-      {:ok, sql}
+    with {:ok, {sql, params}} <- adaptor.ecto_to_sql(query, inline_params: true) do
+      Logflare.Sql.SearchBindings.render(dialect, sql, params)
     end
   end
 end
