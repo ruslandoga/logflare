@@ -80,32 +80,26 @@ defmodule Logflare.Sources.Counters do
   end
 
   @spec get_inserts(atom) :: {:ok, non_neg_integer}
-  def get_inserts(table) do
-    case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, inserts, _deletes, _total_inserts_in_bq, _inserts_since_boot,
-         _total_cluster_inserts, _changed_at}
-      ] ->
-        {:ok, inserts}
+  def get_inserts(table), do: {:ok, :ets.lookup_element(@ets_table_name, table, 2, 0)}
 
-      _ ->
-        {:ok, 0}
+  @doc "Reads the counter identity and insert count together, including across worker restarts."
+  def insert_snapshot(table) do
+    case :ets.lookup(@ets_table_name, table) do
+      [{_, inserts, _, _, _, _, _, generation}] -> {generation, inserts}
+      [{_, inserts, _, _, _, _, _}] -> {:legacy, inserts}
+      [] -> {:missing, 0}
+    end
+  end
+
+  def inserts_since(table, {generation, previous}) do
+    case insert_snapshot(table) do
+      {^generation, current} = snapshot -> {current - previous, snapshot}
+      {_, current} = snapshot -> {current, snapshot}
     end
   end
 
   @spec get_bq_inserts(atom) :: {:ok, non_neg_integer}
-  def get_bq_inserts(table) do
-    case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, _inserts, _deletes, total_inserts_in_bq, _inserts_since_boot,
-         _total_cluster_inserts, _changed_at}
-      ] ->
-        {:ok, total_inserts_in_bq}
-
-      _ ->
-        {:ok, 0}
-    end
-  end
+  def get_bq_inserts(table), do: {:ok, :ets.lookup_element(@ets_table_name, table, 4, 0)}
 
   # Deprecated:
   @spec log_count(Source.t() | atom) :: non_neg_integer
@@ -115,56 +109,20 @@ defmodule Logflare.Sources.Counters do
 
   def log_count(table) when is_atom(table) do
     case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, inserts, deletes, _total_inserts_in_bq, _inserts_since_boot,
-         _total_cluster_inserts, _changed_at}
-      ] ->
-        count = inserts - deletes
-        count
-
-      _ ->
-        0
+      [row] -> elem(row, 1) - elem(row, 2)
+      [] -> 0
     end
   end
 
-  def get_inserts_since_boot(table) when is_atom(table) do
-    case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, _inserts, _deletes, _total_inserts_in_bq, inserts_since_boot,
-         _total_cluster_inserts, _changed_at}
-      ] ->
-        inserts_since_boot
+  def get_inserts_since_boot(table) when is_atom(table),
+    do: :ets.lookup_element(@ets_table_name, table, 5, 0)
 
-      _ ->
-        0
-    end
-  end
+  def get_total_cluster_inserts(table) when is_atom(table),
+    do: :ets.lookup_element(@ets_table_name, table, 6, 0)
 
-  def get_total_cluster_inserts(table) when is_atom(table) do
-    case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, _inserts, _deletes, _total_inserts_in_bq, _inserts_since_boot,
-         total_cluster_inserts, _changed_at}
-      ] ->
-        total_cluster_inserts
+  def get_source_changed_at_unix_ms(table) when is_atom(table),
+    do: :ets.lookup_element(@ets_table_name, table, 7, 0)
 
-      _ ->
-        0
-    end
-  end
-
-  def get_source_changed_at_unix_ms(table) when is_atom(table) do
-    case :ets.lookup(@ets_table_name, table) do
-      [
-        {_table, _inserts, _deletes, _total_inserts_in_bq, _inserts_since_boot,
-         _total_cluster_inserts, changed_at}
-      ] ->
-        changed_at
-
-      _ ->
-        0
-    end
-  end
-
-  defp make_default(table), do: {table, 0, 0, 0, 0, 0, 0}
+  # ETS only installs this generation when creating the row.
+  defp make_default(table), do: {table, 0, 0, 0, 0, 0, 0, System.unique_integer()}
 end
