@@ -48,6 +48,7 @@ defmodule Logflare.Logs.OtelMetric do
     }
 
     handle_metric_data(data, base)
+    |> Enum.map(&Map.put(&1, "metric_name", name))
   end
 
   defp handle_metric_data({:gauge, %{data_points: data_points}}, base) do
@@ -58,7 +59,7 @@ defmodule Logflare.Logs.OtelMetric do
     resource = base["resource"]
     project = base["project"]
 
-    for data_point <- data_points do
+    for data_point <- data_points, valid_point?(data_point) do
       %{value: {_, value}} = data_point
 
       %{
@@ -87,7 +88,7 @@ defmodule Logflare.Logs.OtelMetric do
     temporality = aggregation_temporality(sum.aggregation_temporality)
     is_monotonic = sum.is_monotonic
 
-    for data_point <- sum.data_points do
+    for data_point <- sum.data_points, valid_point?(data_point) do
       %{value: {_, value}} = data_point
 
       %{
@@ -162,7 +163,7 @@ defmodule Logflare.Logs.OtelMetric do
         "count" => data_point.count,
         "sum" => data_point.sum,
         "scale" => data_point.scale,
-        "zero_count" => data_point.scale,
+        "zero_count" => data_point.zero_count,
         "zero_threshold" => data_point.zero_threshold,
         "positive" => exponential_histogram_buckets(data_point.positive),
         "negative" => exponential_histogram_buckets(data_point.negative),
@@ -175,11 +176,26 @@ defmodule Logflare.Logs.OtelMetric do
     end
   end
 
+  defp handle_metric_data(nil, _), do: []
+
   defp handle_metric_data({type, _}, _) do
     Logger.warning("Unsupported metric type #{inspect(type)}, dropping")
 
     []
   end
+
+  defp valid_point?(%{value: {:as_int, n}}) when is_integer(n), do: true
+  defp valid_point?(%{value: {:as_double, n}}) when is_number(n), do: true
+
+  defp valid_point?(_) do
+    :telemetry.execute([:logflare, :otel, :point_rejected], %{count: 1}, %{
+      reason: :invalid_number
+    })
+
+    false
+  end
+
+  defp exponential_histogram_buckets(nil), do: %{"offset" => 0, "bucket_counts" => []}
 
   defp exponential_histogram_buckets(%{offset: offset, bucket_counts: bucket_counts}) do
     %{"offset" => offset, "bucket_counts" => bucket_counts}
