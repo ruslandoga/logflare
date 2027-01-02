@@ -1,6 +1,6 @@
 defmodule Logflare.Utils.Map do
   @doc """
-  Retrieves a key, regardless of whether it is a string map or an atom map
+  Reads the atom key first. Only a missing key or nil falls back to the string key.
 
   ## Examples
 
@@ -8,6 +8,12 @@ defmodule Logflare.Utils.Map do
     123
 
     iex> get(%{"test"=> 123}, :test)
+    123
+
+    iex> get(%{"test" => true, test: false}, :test)
+    false
+
+    iex> get(%{"test" => 123, test: nil}, :test)
     123
   """
   @spec get(map :: map(), key :: atom()) :: term() | nil
