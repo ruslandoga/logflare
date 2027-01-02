@@ -401,7 +401,7 @@ jobs:
         run: epmd -daemon
 
       - name: Run tests
-        run: mix test.coverage.ci
+        run: mix test.coverage.ci --include clickhouse_integration
 
       - name: Upload coverage
         uses: coverallsapp/github-action@v2
