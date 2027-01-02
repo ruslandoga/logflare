@@ -106,8 +106,9 @@ defmodule LogflareWeb.UserController do
           )
         end
 
-        if updated_user.bigquery_project_id != user.bigquery_project_id,
-          do: Supervisor.reset_all_user_sources(user)
+        if Map.has_key?(bq_changes, :bigquery_project_id) or
+             Map.has_key?(bq_changes, :bigquery_dataset_id),
+           do: Supervisor.reset_all_user_sources(updated_user)
 
         iam_projects_changed =
           updated_user.bigquery_additional_projects != user.bigquery_additional_projects

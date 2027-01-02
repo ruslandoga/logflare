@@ -162,6 +162,30 @@ defmodule LogflareWeb.UserControllerTest do
       assert conn.assigns.user.system_monitoring
     end
 
+    test "changing only the dataset resets writers with the saved destination", %{conn: conn} do
+      user = insert(:user, bigquery_project_id: "byo-project", bigquery_dataset_id: "previous")
+      insert(:team, user: user)
+      insert(:plan, name: "Lifetime")
+      insert(:billing_account, user: user, lifetime_plan: true)
+      id = user.id
+
+      expect(Logflare.Google.BigQuery, :create_dataset, fn ^id, "next_dataset", _, "byo-project" ->
+        {:ok, []}
+      end)
+
+      expect(Logflare.Sources.Source.Supervisor, :reset_all_user_sources, fn
+        %{id: ^id, bigquery_project_id: "byo-project", bigquery_dataset_id: "next_dataset"} ->
+          :ok
+      end)
+
+      conn =
+        conn
+        |> login_user(user)
+        |> put(~p"/account/edit", %{"user" => %{"bigquery_dataset_id" => "next_dataset"}})
+
+      assert redirected_to(conn, 302) =~ ~p"/account/edit"
+    end
+
     test "of bigquery_project_id resets all user tables if premium user", %{
       conn: conn,
       users: [u1 | _]
