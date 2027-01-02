@@ -39,9 +39,9 @@
 
   <div>
     <button class="btn btn-secondary" phx-click="run-query">Run query</button>
-    <button class="btn btn-primary" phx-click="trigger-now" disabled={@triggering_alert}>
-      <i :if={@triggering_alert} class="fa fa-refresh fa-spin"></i>
-      {if @triggering_alert, do: "Running...", else: "Trigger now"}
+    <button class="btn btn-primary" phx-click="trigger-now" disabled={not is_nil(@pending_job_id)}>
+      <i :if={@pending_job_id} class="fa fa-refresh fa-spin"></i>
+      {if @pending_job_id, do: "Running...", else: "Trigger now"}
     </button>
   </div>
 

@@ -1106,6 +1106,8 @@ defmodule LogflareWeb.AlertsLiveTest do
       {:ok, view, _html} = live_with_redirect(conn, ~p"/alerts/#{alert_query.id}")
 
       job = insert_oban_job(alert_query, %{state: "completed"})
+      expect(Alerting, :trigger_alert_now, fn _ -> {:ok, job} end)
+      assert view |> element("button", "Trigger now") |> render_click() =~ "Running..."
       liveview_pid = view.pid
       telemetry_ref = make_ref()
 
@@ -1133,9 +1135,12 @@ defmodule LogflareWeb.AlertsLiveTest do
     } do
       {:ok, view, _html} = live_with_redirect(conn, ~p"/alerts/#{alert_query.id}")
 
-      send(view.pid, {:poll_job, 0, 0})
+      job = insert_oban_job(alert_query, %{state: "available", completed_at: nil})
+      expect(Alerting, :trigger_alert_now, fn _ -> {:ok, job} end)
+      view |> element("button", "Trigger now") |> render_click()
+      send(view.pid, {:poll_job, job.id, 0})
 
-      assert render(view)
+      assert render(view) =~ "Running..."
     end
 
     test "poll_job warns when the max attempts are exceeded", %{
@@ -1144,9 +1149,18 @@ defmodule LogflareWeb.AlertsLiveTest do
     } do
       {:ok, view, _html} = live_with_redirect(conn, ~p"/alerts/#{alert_query.id}")
 
-      send(view.pid, {:poll_job, 0, 60})
+      job = insert_oban_job(alert_query, %{state: "available", completed_at: nil})
+      expect(Alerting, :trigger_alert_now, fn _ -> {:ok, job} end)
+      view |> element("button", "Trigger now") |> render_click()
 
+      render_hook(view, "trigger-now", %{})
+      send(view.pid, {:poll_job, job.id + 1, 60})
+      assert render(view) =~ "Running..."
+      refute render(view) =~ "taking longer than expected"
+
+      send(view.pid, {:poll_job, job.id, 60})
       assert render(view) =~ "taking longer than expected"
+      refute render(view) =~ "Running..."
     end
   end
 
@@ -1157,6 +1171,15 @@ defmodule LogflareWeb.AlertsLiveTest do
       {:ok, view, _html} = live_with_redirect(conn, ~p"/alerts/#{alert_query.id}")
 
       assert render_hook(view, "clear-results", %{}) =~ "Query run results has been cleared"
+    end
+
+    test "a result removed by a refresh leaves the page usable", %{
+      conn: conn,
+      alert_query: alert_query
+    } do
+      {:ok, view, _html} = live_with_redirect(conn, ~p"/alerts/#{alert_query.id}")
+
+      assert render_hook(view, "view-results", %{"job_id" => "0"}) =~ "no longer on the page"
     end
 
     test "close-results-modal closes the results modal", %{conn: conn, alert_query: alert_query} do
