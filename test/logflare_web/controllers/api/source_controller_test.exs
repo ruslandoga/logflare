@@ -237,6 +237,30 @@ defmodule LogflareWeb.Api.SourceControllerTest do
     end
   end
 
+  test "a failed BigQuery patch reports the saved source and allows a narrow retry", %{
+    conn: conn,
+    user: user,
+    sources: [source | _]
+  } do
+    expect(Logflare.Google.BigQuery, :patch_table_ttl, fn _, 86_400_000, _, _ ->
+      {:error, :unavailable}
+    end)
+
+    path = "/api/sources/#{source.token}"
+    conn = add_access_token(conn, user, "private")
+
+    assert %{"source_saved" => true, "failed_settings" => ["retention_days"]} =
+             conn |> patch(path, %{retention_days: 1}) |> json_response(502)
+
+    assert Logflare.Repo.reload!(source).bigquery_table_ttl == 1
+
+    expect(Logflare.Google.BigQuery, :patch_table_ttl, fn _, 86_400_000, _, _ ->
+      {:ok, %Tesla.Env{}}
+    end)
+
+    conn |> patch(path, %{retention_days: 1}) |> response(204)
+  end
+
   describe "enrichment_rules" do
     @debug_rule %{
       "match" => "all",

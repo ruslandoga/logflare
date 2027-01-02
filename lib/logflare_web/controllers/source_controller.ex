@@ -302,6 +302,9 @@ defmodule LogflareWeb.SourceController do
       |> put_flash(:info, "Source updated!")
       |> redirect(to: Routes.source_path(conn, :edit, source.id))
     else
+      {:error, {:bigquery_sync_failed, saved, fields}} ->
+        report_bigquery_failure(conn, saved, fields)
+
       {:error, changeset} ->
         conn
         |> put_status(406)
@@ -393,6 +396,9 @@ defmodule LogflareWeb.SourceController do
         |> put_flash(:error, message)
         |> redirect(to: Routes.source_path(conn, :edit, source.id))
 
+      {:error, {:bigquery_sync_failed, saved, fields}} ->
+        report_bigquery_failure(conn, saved, fields)
+
       {:error, changeset} ->
         conn
         |> put_status(406)
@@ -415,6 +421,9 @@ defmodule LogflareWeb.SourceController do
         |> put_flash(:info, "Source updated!")
         |> redirect(to: Routes.source_path(conn, :edit, source.id))
 
+      {:error, {:bigquery_sync_failed, saved, fields}} ->
+        report_bigquery_failure(conn, saved, fields)
+
       {:error, changeset} ->
         conn
         |> put_status(406)
@@ -426,6 +435,23 @@ defmodule LogflareWeb.SourceController do
           notifications_opts: notifications_options()
         )
     end
+  end
+
+  defp report_bigquery_failure(conn, source, fields) do
+    :ok = Supervisor.ensure_started(source)
+
+    settings =
+      Enum.map_join(fields, " and ", fn
+        :retention_days -> "retention"
+        :bigquery_clustering_fields -> "clustering"
+      end)
+
+    conn
+    |> put_flash(
+      :error,
+      "Logflare saved the source but could not confirm #{settings} in BigQuery. Check the saved settings and submit them again to retry."
+    )
+    |> redirect(to: Routes.source_path(conn, :edit, source.id))
   end
 
   def delete(%{assigns: %{source: source}} = conn, params) do

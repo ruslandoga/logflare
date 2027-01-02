@@ -330,44 +330,65 @@ defmodule Logflare.Sources do
     source
     |> Source.changeset(attrs)
     |> Repo.update()
-    |> post_update(source)
+    |> post_update(attrs)
   end
 
-  defp post_update({:ok, updated}, source) do
-    # only update the default backend
-    source = put_retention_days(source)
-    updated = put_retention_days(updated)
+  defp post_update({:ok, updated}, attrs) do
+    # A repeated explicit save retries a failed patch, even if the database
+    # already has this value. Unrelated edits must leave the table alone.
+    settings =
+      if Backends.bigquery_default_backend?() do
+        Enum.filter([:retention_days, :bigquery_clustering_fields], fn field ->
+          submitted?(attrs, field) or
+            (field == :retention_days and submitted?(attrs, :bigquery_table_ttl))
+        end)
+      else
+        []
+      end
 
-    if source.retention_days != updated.retention_days and
-         Backends.bigquery_default_backend?() do
-      user = Users.Cache.get(updated.user_id)
+    with %User{} = user <- Users.Cache.get(updated.user_id),
+         %Plan{} = plan <- Billing.Cache.get_plan_by_user(user) do
+      updated = put_retention_days(updated, plan)
 
-      BigQuery.patch_table_ttl(
-        updated.token,
-        updated.retention_days * 86_400_000,
-        user.bigquery_dataset_id,
-        user.bigquery_project_id
-      )
+      failed =
+        Enum.filter(settings, fn field ->
+          match?({:error, _}, patch_setting(field, updated, user))
+        end)
+
+      settings_result(updated, failed)
+    else
+      _ -> settings_result(updated, settings)
     end
-
-    if source.bigquery_clustering_fields != updated.bigquery_clustering_fields and
-         Backends.bigquery_default_backend?() do
-      user = Users.Cache.get(updated.user_id)
-
-      fields = String.split(updated.bigquery_clustering_fields || "", ",") ++ ["timestamp"]
-
-      BigQuery.patch_table_clustering(
-        updated.token,
-        fields,
-        user.bigquery_dataset_id,
-        user.bigquery_project_id
-      )
-    end
-
-    {:ok, updated}
   end
 
-  defp post_update(res, _prev), do: res
+  defp post_update(res, _attrs), do: res
+
+  defp submitted?(attrs, field),
+    do: Map.has_key?(attrs, field) or Map.has_key?(attrs, Atom.to_string(field))
+
+  defp settings_result(updated, []), do: {:ok, updated}
+  defp settings_result(updated, failed), do: {:error, {:bigquery_sync_failed, updated, failed}}
+
+  defp patch_setting(:retention_days, source, user) do
+    BigQuery.patch_table_ttl(
+      source.token,
+      source.retention_days * 86_400_000,
+      user.bigquery_dataset_id,
+      user.bigquery_project_id
+    )
+  end
+
+  defp patch_setting(:bigquery_clustering_fields, source, user) do
+    fields =
+      String.split(source.bigquery_clustering_fields || "", ",", trim: true) ++ ["timestamp"]
+
+    BigQuery.patch_table_clustering(
+      source.token,
+      fields,
+      user.bigquery_dataset_id,
+      user.bigquery_project_id
+    )
+  end
 
   def update_source_by_user(source, attrs),
     do: update_source_by_user_with(source, attrs, &{:ok, &1})
@@ -375,7 +396,8 @@ defmodule Logflare.Sources do
   @doc """
   Like `update_source_by_user/2`, but also runs `in_transaction` on the updated source in the
   update's transaction. An error from it rolls back the update. BigQuery table patches run only
-  after commit.
+  after commit. A result of `{:error, {:bigquery_sync_failed, saved_source, fields}}`
+  means the local update committed. Resubmit the affected fields to retry.
   """
   @spec update_source_by_user_with(Source.t(), map(), in_transaction()) ::
           {:ok, Source.t()} | {:error, term()}
@@ -383,7 +405,7 @@ defmodule Logflare.Sources do
     source
     |> Source.update_by_user_changeset(attrs)
     |> then(&write_with(fn changeset -> Repo.update(changeset) end, &1, in_transaction))
-    |> post_update(source)
+    |> post_update(attrs)
   end
 
   @spec write_with(
@@ -474,8 +496,7 @@ defmodule Logflare.Sources do
         case update do
           {:ok, source} = response ->
             Source.Supervisor.reset_source(source.token)
-
-            response
+            post_update(response, attrs)
 
           response ->
             response
